@@ -1,0 +1,34 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local runtime state, logs & backups
+logs/
+*.log
+*.bak
+*.bak.*
+*.lock
+*.tmp
+token_guard_state.json
+
+# Antigravity & Serena local artifacts (never commit)
+*.pb
+*.db
+*.db-wal
+*.db-shm
+*.jsonl
+agy
+agy.exe
+.serena/
+conversations/
+conversations_precompact/
+brain/
+
+# Secrets & OS clutter
+.env
+.env.*
+.DS_Store
+Thumbs.db
+desktop.ini

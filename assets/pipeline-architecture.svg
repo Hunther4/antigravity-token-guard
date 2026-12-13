@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 470" width="1200" height="470" role="img" aria-label="Antigravity Token Guard 5-Layer Unified Architecture with Zero-Quality-Loss Vision Bypass">
+  <defs>
+    <linearGradient id="archBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+    </marker>
+    <marker id="arrowGreen" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="470" rx="16" fill="url(#archBg)"/>
+  <rect x="1" y="1" width="1198" height="468" rx="15" fill="none" stroke="#334155" stroke-width="1.5"/>
+
+  <text x="36" y="44" font-family="Segoe UI, Inter, sans-serif" font-size="22" font-weight="800" fill="#f8fafc">
+    Unified 5-Layer Pipeline Architecture
+  </text>
+  <text x="36" y="66" font-family="Segoe UI, Inter, sans-serif" font-size="13" fill="#94a3b8">
+    Fail-open hooks · Advisory cross-process locking · 100% full-resolution Vision/media bypass · Cross-platform stdlib Python
+  </text>
+
+  <!-- ZERO QUALITY LOSS BYPASS LANE (TOP) -->
+  <g transform="translate(36, 88)">
+    <rect width="1128" height="62" rx="10" fill="#064e3b" fill-opacity="0.35" stroke="#10b981" stroke-width="1.5" stroke-dasharray="6,4"/>
+    <rect x="14" y="16" width="188" height="30" rx="6" fill="#065f46" stroke="#34d399" stroke-width="1"/>
+    <text x="108" y="36" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="800" fill="#6ee7b7">VISION &amp; MEDIA BYPASS</text>
+    <text x="220" y="36" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" fill="#d1fae5">
+      Screenshots, images (.png .jpg .webp .avif .heic .svg), PDFs, audio/video &amp; ByteOffset reads
+    </text>
+    <line x1="785" y1="31" x2="880" y2="31" stroke="#34d399" stroke-width="2" marker-end="url(#arrowGreen)"/>
+    <rect x="890" y="14" width="224" height="34" rx="8" fill="#059669"/>
+    <text x="1002" y="36" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="800" fill="#ffffff">100% UNTOUCHED FULL-RES</text>
+  </g>
+
+  <!-- LAYER 1: PreInvocation -->
+  <g transform="translate(36, 174)">
+    <rect width="206" height="176" rx="12" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+    <rect x="0" y="0" width="206" height="34" rx="12" fill="#0c4a6e"/>
+    <text x="103" y="22" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="800" fill="#7dd3fc">LAYER 1 · PreInvocation</text>
+    <text x="14" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700" fill="#f1f5f9">Context &amp; Cache Guard</text>
+    <text x="14" y="76" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• 100k/160k UI-only tips</text>
+    <text x="14" y="94" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">  (0 model tokens!)</text>
+    <text x="14" y="112" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• 240k compact warning</text>
+    <text x="14" y="130" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• &gt;=5m idle cache-TTL tip</text>
+    <text x="14" y="148" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Chunked JSONL tail scan</text>
+    <text x="14" y="166" font-family="Consolas, monospace" font-size="11" fill="#38bdf8">• Auto-enable Serena LSP</text>
+  </g>
+
+  <line x1="242" y1="262" x2="266" y2="262" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- LAYER 2: PreToolUse -->
+  <g transform="translate(268, 174)">
+    <rect width="206" height="176" rx="12" fill="#0f172a" stroke="#818cf8" stroke-width="1.5"/>
+    <rect x="0" y="0" width="206" height="34" rx="12" fill="#312e81"/>
+    <text x="103" y="22" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="800" fill="#c7d2fe">LAYER 2 · PreToolUse</text>
+    <text x="14" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700" fill="#f1f5f9">Surgical Read &amp; Prefix Cap</text>
+    <text x="14" y="76" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Unbounded -&gt; 200 lines</text>
+    <text x="14" y="94" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Explicit -&gt; &lt;=250 lines</text>
+    <text x="14" y="112" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Byte-aware 16 KB cap</text>
+    <text x="14" y="130" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Sub-slice dedupe guard</text>
+    <text x="14" y="148" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Prefix-edit cache ask</text>
+    <text x="14" y="166" font-family="Consolas, monospace" font-size="11" fill="#a5b4fc">• Subagent budget inject</text>
+  </g>
+
+  <line x1="474" y1="262" x2="498" y2="262" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- LAYER 3: Discovery -->
+  <g transform="translate(500, 174)">
+    <rect width="206" height="176" rx="12" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>
+    <rect x="0" y="0" width="206" height="34" rx="12" fill="#064e3b"/>
+    <text x="103" y="22" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="800" fill="#6ee7b7">LAYER 3 · Discovery</text>
+    <text x="14" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700" fill="#f1f5f9">Serena LSP + outline.py</text>
+    <text x="14" y="76" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Serena REPL (2 tools)</text>
+    <text x="14" y="94" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Batched symbol/ref LSP</text>
+    <text x="14" y="112" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• AST Python/Rust/TS/Go</text>
+    <text x="14" y="130" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• C/C++/C#/Java/Kotlin</text>
+    <text x="14" y="148" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• JSON/YAML/TOML/Diff</text>
+    <text x="14" y="166" font-family="Consolas, monospace" font-size="11" fill="#34d399">• 15.7x–725.8x smaller</text>
+  </g>
+
+  <line x1="706" y1="262" x2="730" y2="262" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- LAYER 4: Execution -->
+  <g transform="translate(732, 174)">
+    <rect width="206" height="176" rx="12" fill="#0f172a" stroke="#f59e0b" stroke-width="1.5"/>
+    <rect x="0" y="0" width="206" height="34" rx="12" fill="#78350f"/>
+    <text x="103" y="22" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="800" fill="#fde68a">LAYER 4 · Execution</text>
+    <text x="14" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700" fill="#f1f5f9">run_bounded.py Runner</text>
+    <text x="14" y="76" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Caps stdout/stderr 8KB</text>
+    <text x="14" y="94" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Collapses spam [xN]</text>
+    <text x="14" y="112" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Keeps middle error hunk</text>
+    <text x="14" y="130" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Spills full log to temp</text>
+    <text x="14" y="148" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• Auto-prunes &gt;7d spills</text>
+    <text x="14" y="166" font-family="Consolas, monospace" font-size="11" fill="#fbbf24">• Preserves exact exit</text>
+  </g>
+
+  <line x1="938" y1="262" x2="962" y2="262" stroke="#64748b" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- LAYER 5: Lifecycle & Telemetry -->
+  <g transform="translate(964, 174)">
+    <rect width="200" height="176" rx="12" fill="#0f172a" stroke="#ec4899" stroke-width="1.5"/>
+    <rect x="0" y="0" width="200" height="34" rx="12" fill="#831843"/>
+    <text x="100" y="22" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="800" fill="#fbcfe8">LAYER 5 · Lifecycle</text>
+    <text x="14" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700" fill="#f1f5f9">Observability &amp; Compact</text>
+    <text x="14" y="76" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• statusline.py live HUD</text>
+    <text x="14" y="94" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">  ctx · cache% · quota%</text>
+    <text x="14" y="112" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• idle_compact.py daemon</text>
+    <text x="14" y="130" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">  + 7d backup pruning</text>
+    <text x="14" y="148" font-family="Consolas, monospace" font-size="11" fill="#94a3b8">• token_report.py audit</text>
+    <text x="14" y="166" font-family="Consolas, monospace" font-size="11" fill="#f472b6">• App · CLI · IDE · ACP</text>
+  </g>
+
+  <!-- UNIFIED CLI BAR (BOTTOM) -->
+  <g transform="translate(36, 376)">
+    <rect width="1128" height="66" rx="10" fill="#1e293b" fill-opacity="0.7" stroke="#475569" stroke-width="1.2"/>
+    <text x="22" y="28" font-family="Segoe UI, Inter, sans-serif" font-size="13.5" font-weight="800" fill="#f8fafc">
+      Unified CLI Entrypoint:  python ~/.gemini/bin/atg.py &lt;command&gt;
+    </text>
+    <text x="22" y="50" font-family="Consolas, monospace" font-size="12" fill="#38bdf8">
+      doctor  ·  test  ·  report [--by-tool]  ·  outline &lt;file&gt;  ·  run -- &lt;cmd&gt;  ·  compact [--dry-run]  ·  serena  ·  statusline
+    </text>
+  </g>
+</svg>

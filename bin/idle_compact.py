@@ -1,0 +1,135 @@
+"""Background idle conversation compactor using native `agy conversations compact`.
+
+Runs silently without popping up console windows, keeps native `--undo` backups intact,
+and logs activity to `~/.gemini/logs/idle_compact.log`.
+Cross-platform: resolves `agy` / `agy.exe` from `~/.gemini/bin` or PATH.
+"""
+
+import argparse
+from datetime import datetime, timezone
+import os
+import shutil
+import subprocess
+import sys
+
+GEMINI_ROOT = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
+LOG_PATH = os.path.join(GEMINI_ROOT, "logs", "idle_compact.log")
+MAX_LOG_BYTES = 200_000
+
+
+def _find_agy_binary() -> str | None:
+    bin_dir = os.path.join(GEMINI_ROOT, "bin")
+    names = ("agy.exe", "agy") if os.name == "nt" else ("agy", "agy.exe")
+    for name in names:
+        candidate = os.path.join(bin_dir, name)
+        if os.path.isfile(candidate):
+            return candidate
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _append_log(msg: str) -> None:
+    os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+    if os.path.isfile(LOG_PATH) and os.path.getsize(LOG_PATH) > MAX_LOG_BYTES:
+        with open(LOG_PATH, "rb") as fh:
+            fh.seek(-MAX_LOG_BYTES // 2, os.SEEK_END)
+            tail = fh.read()
+        with open(LOG_PATH, "wb") as fh:
+            fh.write(tail)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with open(LOG_PATH, "a", encoding="utf-8", errors="replace") as fh:
+        fh.write(f"[{ts}] {msg}\n")
+
+
+def _prune_stale_backups(max_age_days: int, dry_run: bool = False) -> tuple[int, int]:
+    """Remove conversations_precompact backups older than max_age_days so re-compaction isn't blocked."""
+    if max_age_days <= 0:
+        return 0, 0
+    cutoff = datetime.now(timezone.utc).timestamp() - (max_age_days * 86400)
+    removed_files = 0
+    reclaimed_bytes = 0
+    for surf in ("antigravity", "antigravity-cli", "antigravity-ide", "antigravity-acp"):
+        backup_dir = os.path.join(GEMINI_ROOT, surf, "conversations_precompact")
+        if not os.path.isdir(backup_dir):
+            continue
+        try:
+            for name in os.listdir(backup_dir):
+                path = os.path.join(backup_dir, name)
+                if not os.path.isfile(path):
+                    continue
+                st = os.stat(path)
+                if st.st_mtime < cutoff:
+                    removed_files += 1
+                    reclaimed_bytes += st.st_size
+                    if not dry_run:
+                        os.remove(path)
+        except OSError:
+            continue
+    return removed_files, reclaimed_bytes
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Silent background Antigravity conversation compactor")
+    parser.add_argument("--dry-run", action="store_true", help="Preview conversations eligible for compaction")
+    parser.add_argument("--timeout", type=int, default=300, help="Subprocess timeout in seconds (default: 300)")
+    parser.add_argument(
+        "--prune-backups-days",
+        type=int,
+        default=7,
+        help="Prune conversations_precompact backups older than N days (default: 7, 0 to disable)",
+    )
+    args = parser.parse_args()
+
+    agy_bin = _find_agy_binary()
+    if not agy_bin:
+        msg = f"ERROR: agy binary not found in {os.path.join(GEMINI_ROOT, 'bin')} or PATH"
+        _append_log(msg)
+        if args.dry_run:
+            print(msg, file=sys.stderr)
+        return 1
+
+    pruned_n, pruned_bytes = _prune_stale_backups(args.prune_backups_days, dry_run=args.dry_run)
+    if pruned_n > 0:
+        note = (
+            f"{'Would prune' if args.dry_run else 'Pruned'} {pruned_n} stale precompact backup(s) "
+            f"({pruned_bytes / (1024 * 1024):.1f} MB, >{args.prune_backups_days}d old)"
+        )
+        if args.dry_run:
+            print(note)
+        else:
+            _append_log(note)
+
+    cmd = [agy_bin, "conversations", "compact", "--dry-run" if args.dry_run else "--yes"]
+    kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "timeout": max(30, args.timeout),
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        )
+
+    try:
+        proc = subprocess.run(cmd, **kwargs)
+        out = proc.stdout.decode("utf-8", errors="replace").strip()
+        summary = " | ".join(line.strip() for line in out.splitlines()[:6])
+        if args.dry_run:
+            print(out)
+        else:
+            if "0 conversation" not in out.lower() and "no conversation" not in out.lower() and out:
+                _append_log(f"exit={proc.returncode} {summary}")
+        return proc.returncode
+    except Exception as exc:
+        _append_log(f"EXCEPTION: {exc}")
+        if args.dry_run:
+            print(f"EXCEPTION: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

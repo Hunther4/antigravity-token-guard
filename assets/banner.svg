@@ -1,0 +1,101 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" width="1200" height="320" role="img" aria-label="Antigravity Token Guard — Unified Zero-Quality-Loss Token-Saving Pipeline">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="50%" stop-color="#0f172a"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="100%" stop-color="#6366f1"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="18%" cy="30%" r="45%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="85%" cy="75%" r="45%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.7" opacity="0.55"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1200" height="320" rx="16" fill="url(#bgGrad)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#grid)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#glow1)"/>
+  <rect width="1200" height="320" rx="16" fill="url(#glow2)"/>
+  <rect x="1" y="1" width="1198" height="318" rx="15" fill="none" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Top accent line -->
+  <rect x="0" y="0" width="1200" height="4" rx="2" fill="url(#accentGrad)"/>
+
+  <!-- Shield / Guard Emblem -->
+  <g transform="translate(64, 58)">
+    <rect x="0" y="0" width="96" height="96" rx="22" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+    <path d="M48 16 L76 28 V50 C76 68 64 81 48 87 C32 81 20 68 20 50 V28 Z" fill="url(#shieldGrad)" opacity="0.18"/>
+    <path d="M48 16 L76 28 V50 C76 68 64 81 48 87 C32 81 20 68 20 50 V28 Z" fill="none" stroke="url(#shieldGrad)" stroke-width="2.8" stroke-linejoin="round"/>
+    <!-- Lightning / Token bolt inside shield -->
+    <path d="M51 31 L36 53 H48 L45 71 L60 49 H48 Z" fill="#34d399"/>
+  </g>
+
+  <!-- Title & Subtitle -->
+  <text x="184" y="98" font-family="Segoe UI, Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="40" font-weight="800" fill="#f8fafc" letter-spacing="-0.8">
+    Antigravity Token Guard
+  </text>
+  <rect x="678" y="69" width="176" height="28" rx="14" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
+  <text x="766" y="88" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700" fill="#6ee7b7" letter-spacing="0.6">
+    ZERO QUALITY LOSS
+  </text>
+
+  <text x="184" y="132" font-family="Segoe UI, Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" font-weight="400" fill="#cbd5e1">
+    Unified 5-layer token-saving &amp; prompt-cache pipeline for Google Antigravity (App · CLI · IDE · ACP)
+  </text>
+  <text x="184" y="158" font-family="Consolas, SFMono-Regular, Menlo, monospace" font-size="13.5" fill="#94a3b8">
+    PreToolUse Hooks · Serena LSP REPL · AST Outliner · Bounded Runner · Idle Compactor · Live Telemetry
+  </text>
+
+  <!-- 4 Measured KPI Cards -->
+  <!-- Card 1 -->
+  <g transform="translate(64, 198)">
+    <rect width="252" height="86" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
+    <rect x="0" y="0" width="4" height="86" rx="2" fill="#38bdf8"/>
+    <text x="20" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="26" font-weight="800" fill="#38bdf8">4.15x Faster</text>
+    <text x="20" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Total Input Tokens (-75.9%)</text>
+    <text x="20" y="73" font-family="Consolas, monospace" font-size="11" fill="#64748b">886.4M -&gt; 213.6M (4,308 steps)</text>
+  </g>
+
+  <!-- Card 2 -->
+  <g transform="translate(336, 198)">
+    <rect width="252" height="86" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
+    <rect x="0" y="0" width="4" height="86" rx="2" fill="#818cf8"/>
+    <text x="20" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="26" font-weight="800" fill="#a5b4fc">3.75x Less Burn</text>
+    <text x="20" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Uncached Tokens (-73.4%)</text>
+    <text x="20" y="73" font-family="Consolas, monospace" font-size="11" fill="#64748b">57.5M -&gt; 15.3M (100 sessions)</text>
+  </g>
+
+  <!-- Card 3 -->
+  <g transform="translate(608, 198)">
+    <rect width="252" height="86" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
+    <rect x="0" y="0" width="4" height="86" rx="2" fill="#34d399"/>
+    <text x="20" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="26" font-weight="800" fill="#34d399">100% Fidelity</text>
+    <text x="20" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Vision &amp; Code Untouched</text>
+    <text x="20" y="73" font-family="Consolas, monospace" font-size="11" fill="#64748b">Images/PDFs full-res · fail-open</text>
+  </g>
+
+  <!-- Card 4 -->
+  <g transform="translate(880, 198)">
+    <rect width="256" height="86" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
+    <rect x="0" y="0" width="4" height="86" rx="2" fill="#f59e0b"/>
+    <text x="20" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="26" font-weight="800" fill="#fbbf24">38/38 Passed</text>
+    <text x="20" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">0 Issues · 32.5ms Median Hook</text>
+    <text x="20" y="73" font-family="Consolas, monospace" font-size="11" fill="#64748b">Win · macOS · Linux · stdlib only</text>
+  </g>
+</svg>

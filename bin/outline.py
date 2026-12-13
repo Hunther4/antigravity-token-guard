@@ -1,0 +1,387 @@
+"""Fast [start-end] symbol & structure outliner to map large files in ~150 tokens instead of full reads.
+
+Supports:
+  - Python (.py): AST with exact start-end lines
+  - Rust (.rs): brace-depth & impl-block aware symbol spans
+  - TS / TSX / JS / JSX / Go: brace-depth aware symbol spans
+  - C / C++ / C# / Java / Kotlin (.c/.h/.cpp/.hpp/.cc/.cs/.java/.kt): brace-depth symbol spans
+  - JSON (.json): top-level key line spans, type/count, and byte size
+  - JSONL (.jsonl): line count, byte size, first/last record schema & keys
+  - YAML (.yml/.yaml) & TOML (.toml): top-level section/key spans
+  - Diff / Patch (.diff/.patch): per-file [Lstart-Lend] hunks with +added/-removed counts
+  - Logs (.log): error/warning/panic cluster line numbers & summary
+  - Markdown (.md): heading #..### section spans
+  - Optional --filter <substr>, --max <N>, and --json
+"""
+
+import argparse
+import ast
+import json
+import os
+import re
+import sys
+
+
+def _strip_comments_and_strings(line: str, in_block_comment: bool) -> tuple[str, bool]:
+    """Strip // and /* */ comments and quoted strings for accurate brace counting."""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if in_block_comment:
+            end = line.find("*/", i)
+            if end == -1:
+                return "".join(out), True
+            in_block_comment = False
+            i = end + 2
+            continue
+        ch = line[i]
+        nxt = line[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            break
+        if ch == "/" and nxt == "*":
+            in_block_comment = True
+            i += 2
+            continue
+        if ch in ('"', "`"):
+            quote = ch
+            i += 1
+            while i < n:
+                if line[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if line[i] == quote:
+                    i += 1
+                    break
+                i += 1
+            continue
+        if ch == "'":
+            if i + 2 < n and line[i + 2] == "'":
+                i += 3
+                continue
+            if i + 3 < n and line[i + 1] == "\\" and line[i + 3] == "'":
+                i += 4
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out), in_block_comment
+
+
+def outline_python(src: str) -> list[str]:
+    tree = ast.parse(src)
+    lines: list[str] = []
+
+    def visit(node: ast.AST, indent: int = 0) -> None:
+        pad = "  " * indent
+        end = getattr(node, "end_lineno", node.lineno)
+        if isinstance(node, ast.ClassDef):
+            lines.append(f"L{node.lineno}-L{end}: {pad}class {node.name}")
+            for child in node.body:
+                visit(child, indent + 1)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
+            args = [a.arg for a in node.args.args]
+            lines.append(f"L{node.lineno}-L{end}: {pad}{prefix} {node.name}({', '.join(args)})")
+
+    for item in tree.body:
+        visit(item)
+    return lines
+
+
+RUST_DECL_RE = re.compile(
+    r"^\s*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(?:const\s+|async\s+)?"
+    r"(?:(impl\b[^{;]*)|(fn\s+\w+[^{;]*)|(struct\s+\w+)|(enum\s+\w+)|(trait\s+\w+)|(mod\s+\w+)|(macro_rules!\s+\w+))"
+)
+
+JS_TS_DECL_RE = re.compile(
+    r"^\s*(?:export\s+(?:default\s+)?)?(?:abstract\s+)?(?:async\s+)?"
+    r"(?:(class\s+\w+)|(interface\s+\w+)|(type\s+\w+\s*=)|(function\s+\w+\s*\([^)]*\))|(const\s+\w+\s*=\s*(?:async\s*)?\([^)]*\)\s*=>))"
+)
+
+GO_DECL_RE = re.compile(
+    r"^(?:(func\s+(?:\([^)]+\)\s*)?\w+\s*\([^)]*\))|(type\s+\w+\s+(?:struct|interface)))"
+)
+
+C_LIKE_DECL_RE = re.compile(
+    r"^\s*(?:(?:public|private|protected|internal|static|virtual|override|final|inline|extern|abstract|sealed|async|const|constexpr)\s+)*"
+    r"(?:(class\s+\w+)|(struct\s+\w+)|(interface\s+\w+)|(enum\s+\w+)|(namespace\s+[\w:]+)|([\w:<>*&]+\s+\w+\s*\([^;)]*\)\s*(?:const\s*)?(?:\{|$)))"
+)
+
+
+def _outline_brace_lang(lines: list[str], decl_re: re.Pattern, track_impl: bool = False) -> list[str]:
+    results: list[tuple[int, int, str]] = []
+    open_blocks: list[tuple[int, int, str, bool, int]] = []
+    pending: tuple[int, str, bool] | None = None
+    depth = 0
+    in_block_comment = False
+
+    for idx, raw in enumerate(lines, 1):
+        clean, in_block_comment = _strip_comments_and_strings(raw, in_block_comment)
+        m = decl_re.match(raw)
+        if m and not raw.lstrip().startswith("//"):
+            sig = " ".join(raw.strip().split())
+            sig = re.sub(r"\s*\{.*$", "", sig)[:95]
+            is_impl = track_impl and bool(m.group(1))
+            if pending is None:
+                impl_ctx = next((b[2] for b in reversed(open_blocks) if b[3]), "")
+                label = f"[{impl_ctx}] {sig}" if (impl_ctx and not is_impl) else sig
+                pending = (idx, label, is_impl)
+
+        opens = clean.count("{")
+        closes = clean.count("}")
+
+        if pending is not None:
+            if opens > 0:
+                p_start, p_label, p_impl = pending
+                res_idx = len(results)
+                results.append((p_start, p_start, p_label))
+                open_blocks.append((depth + 1, p_start, p_label, p_impl, res_idx))
+                pending = None
+            elif ";" in clean:
+                p_start, p_label, _ = pending
+                results.append((p_start, idx, p_label))
+                pending = None
+
+        depth = max(0, depth + opens - closes)
+
+        while open_blocks and depth < open_blocks[-1][0]:
+            _, b_start, b_label, _, r_idx = open_blocks.pop()
+            results[r_idx] = (b_start, idx, b_label)
+
+    total = len(lines)
+    for _, b_start, b_label, _, r_idx in open_blocks:
+        results[r_idx] = (b_start, total, b_label)
+
+    return [f"L{s}-L{e}: {lbl}" for s, e, lbl in results]
+
+
+def outline_markdown(lines: list[str]) -> list[str]:
+    headings: list[tuple[int, int, str]] = []
+    for idx, line in enumerate(lines, 1):
+        m = re.match(r"^(#{1,3})\s+(.+)$", line)
+        if m:
+            headings.append((idx, len(m.group(1)), line.strip()[:100]))
+    out: list[str] = []
+    total = len(lines)
+    for i, (start, lvl, text) in enumerate(headings):
+        end = total
+        for j in range(i + 1, len(headings)):
+            if headings[j][1] <= lvl:
+                end = headings[j][0] - 1
+                break
+        out.append(f"L{start}-L{end}: {text}")
+    return out
+
+
+def outline_json(lines: list[str]) -> list[str]:
+    """Map top-level JSON keys with exact [start-end] lines and byte sizes (fast streaming scan)."""
+    key_re = re.compile(r'^\s{1,4}"([^"]+)"\s*:\s*(.*)$')
+    entries: list[tuple[int, str, str]] = []
+    depth = 0
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if depth == 1:
+            m = key_re.match(line)
+            if m:
+                val_head = m.group(2).strip()
+                kind = "object" if val_head.startswith("{") else "array" if val_head.startswith("[") else "value"
+                entries.append((idx, m.group(1), kind))
+        in_str = False
+        esc = False
+        for ch in stripped:
+            if esc:
+                esc = False
+                continue
+            if ch == "\\" and in_str:
+                esc = True
+                continue
+            if ch == '"':
+                in_str = not in_str
+                continue
+            if not in_str:
+                if ch in "{[":
+                    depth += 1
+                elif ch in "}]":
+                    depth = max(0, depth - 1)
+
+    if not entries:
+        return [f"L1-L{len(lines)}: (root JSON, {sum(len(l) + 1 for l in lines) / 1024:.1f} KB)"]
+
+    out: list[str] = []
+    total = len(lines)
+    for i, (start, key, kind) in enumerate(entries):
+        end = (entries[i + 1][0] - 1) if i + 1 < len(entries) else total
+        nbytes = sum(len(lines[k]) + 1 for k in range(start - 1, min(end, total)))
+        size_str = f"{nbytes / 1024:.1f} KB" if nbytes >= 1024 else f"{nbytes} B"
+        out.append(f'L{start}-L{end}: "{key}" ({kind}, {size_str})')
+    return out
+
+
+def outline_jsonl(lines: list[str]) -> list[str]:
+    non_empty = [(i, l) for i, l in enumerate(lines, 1) if l.strip()]
+    if not non_empty:
+        return ["(empty JSONL)"]
+    out: list[str] = []
+    sample_indices = [0, len(non_empty) - 1] if len(non_empty) > 1 else [0]
+    for si in sample_indices:
+        lineno, raw = non_empty[si]
+        tag = "first" if si == 0 else "last"
+        try:
+            obj = json.loads(raw)
+            if isinstance(obj, dict):
+                keys = list(obj.keys())[:10]
+                out.append(f"L{lineno}: ({tag} record, {len(raw)} B) keys={keys}")
+            else:
+                out.append(f"L{lineno}: ({tag} record, {len(raw)} B) type={type(obj).__name__}")
+        except Exception:
+            out.append(f"L{lineno}: ({tag} line, {len(raw)} B) non-JSON")
+    return out
+
+
+def outline_yaml(lines: list[str]) -> list[str]:
+    key_re = re.compile(r"^([A-Za-z0-9_.-]+)\s*:(.*)$")
+    entries: list[tuple[int, str]] = []
+    for idx, line in enumerate(lines, 1):
+        if line.startswith("#") or not line.strip():
+            continue
+        m = key_re.match(line)
+        if m:
+            entries.append((idx, m.group(1)))
+    out: list[str] = []
+    total = len(lines)
+    for i, (start, key) in enumerate(entries):
+        end = (entries[i + 1][0] - 1) if i + 1 < len(entries) else total
+        out.append(f"L{start}-L{end}: {key}")
+    return out
+
+
+def outline_toml(lines: list[str]) -> list[str]:
+    sec_re = re.compile(r"^\s*(\[\[?[^\]]+\]\]?)\s*$")
+    entries: list[tuple[int, str]] = []
+    for idx, line in enumerate(lines, 1):
+        m = sec_re.match(line)
+        if m:
+            entries.append((idx, m.group(1)))
+    out: list[str] = []
+    total = len(lines)
+    for i, (start, sec) in enumerate(entries):
+        end = (entries[i + 1][0] - 1) if i + 1 < len(entries) else total
+        out.append(f"L{start}-L{end}: {sec}")
+    return out
+
+
+def outline_diff(lines: list[str]) -> list[str]:
+    """Map unified diff files with [Lstart-Lend] and +added/-removed line counts."""
+    files: list[tuple[int, str]] = []
+    for idx, line in enumerate(lines, 1):
+        if line.startswith("diff --git "):
+            files.append((idx, line[11:].strip()))
+        elif line.startswith("+++ ") and (not files or idx - files[-1][0] > 4):
+            files.append((idx, line[4:].strip()))
+    out: list[str] = []
+    total = len(lines)
+    for i, (start, label) in enumerate(files):
+        end = (files[i + 1][0] - 1) if i + 1 < len(files) else total
+        adds = sum(1 for k in range(start - 1, end) if lines[k].startswith("+") and not lines[k].startswith("+++"))
+        dels = sum(1 for k in range(start - 1, end) if lines[k].startswith("-") and not lines[k].startswith("---"))
+        out.append(f"L{start}-L{end}: {label} (+{adds}/-{dels})")
+    return out
+
+
+LOG_ERR_RE = re.compile(r"(?i)\b(error(?:\[E\d+\])?:|panicked at|FAIL(?:ED)?|traceback|exception:|fatal:|warn(?:ing)?:)")
+
+
+def outline_log(lines: list[str]) -> list[str]:
+    out: list[str] = []
+    for idx, line in enumerate(lines, 1):
+        if LOG_ERR_RE.search(line):
+            out.append(f"L{idx}: {line.strip()[:120]}")
+    if not out and lines:
+        out.append(f"L1-L{len(lines)}: (no error/warning/panic lines detected)")
+    return out
+
+
+def outline_file(path: str, max_items: int = 120, filter_substr: str = "", as_json: bool = False) -> int:
+    if not os.path.isfile(path):
+        print(f"File not found: {path}", file=sys.stderr)
+        return 1
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
+        src = fh.read()
+    lines = src.splitlines()
+    total_lines = len(lines)
+    size_kb = len(src.encode("utf-8", errors="ignore")) / 1024.0
+    ext = os.path.splitext(path)[1].lower()
+    items: list[str] = []
+
+    if ext == ".py":
+        try:
+            items = outline_python(src)
+        except SyntaxError:
+            pass
+    elif ext == ".rs":
+        items = _outline_brace_lang(lines, RUST_DECL_RE, track_impl=True)
+    elif ext in (".ts", ".tsx", ".js", ".jsx"):
+        items = _outline_brace_lang(lines, JS_TS_DECL_RE, track_impl=False)
+    elif ext == ".go":
+        items = _outline_brace_lang(lines, GO_DECL_RE, track_impl=False)
+    elif ext in (".c", ".h", ".cpp", ".hpp", ".cc", ".cs", ".java", ".kt"):
+        items = _outline_brace_lang(lines, C_LIKE_DECL_RE, track_impl=False)
+    elif ext == ".md":
+        items = outline_markdown(lines)
+    elif ext == ".json":
+        items = outline_json(lines)
+    elif ext == ".jsonl":
+        items = outline_jsonl(lines)
+    elif ext in (".yml", ".yaml"):
+        items = outline_yaml(lines)
+    elif ext == ".toml":
+        items = outline_toml(lines)
+    elif ext in (".diff", ".patch"):
+        items = outline_diff(lines)
+    elif ext == ".log":
+        items = outline_log(lines)
+
+    if not items:
+        pat = re.compile(r"^\s*(?:class|def|fn|func|function|interface|struct|export)\b.*")
+        for idx, line in enumerate(lines, 1):
+            if pat.match(line):
+                items.append(f"L{idx}: {line.strip()[:100]}")
+
+    total_symbols = len(items)
+    if filter_substr:
+        needle = filter_substr.lower()
+        items = [it for it in items if needle in it.lower()]
+
+    if as_json:
+        print(json.dumps({
+            "path": path,
+            "total_lines": total_lines,
+            "size_kb": round(size_kb, 1),
+            "total_symbols": total_symbols,
+            "matched_symbols": len(items),
+            "items": items[:max_items],
+            "omitted": max(0, len(items) - max_items),
+        }, indent=2))
+        return 0
+
+    filter_note = f", filter='{filter_substr}' -> {len(items)} matched" if filter_substr else ""
+    print(f"{path} ({total_lines} lines, {size_kb:.1f} KB, {total_symbols} symbols{filter_note})")
+    for item in items[:max_items]:
+        print(item)
+    if len(items) > max_items:
+        print(f"... ({len(items) - max_items} more symbols omitted; rerun with --filter <name>)")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Fast [start-end] symbol & structure outliner")
+    parser.add_argument("file_path", help="Path to source, markdown, JSON, YAML, TOML, diff, or log file")
+    parser.add_argument("--filter", "-f", default="", help="Case-insensitive symbol substring filter")
+    parser.add_argument("--max", "-m", type=int, default=120, help="Maximum symbols to print")
+    parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
+    args = parser.parse_args()
+    return outline_file(args.file_path, max_items=args.max, filter_substr=args.filter, as_json=args.json)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

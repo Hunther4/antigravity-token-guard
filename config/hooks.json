@@ -1,0 +1,23 @@
+{
+  "token-guard": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python ../bin/token_guard.py",
+        "timeout": 5
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent|read_file|view_file|read_board|write_file|edit_file|replace_file_content|multi_replace_file_content",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../bin/token_guard.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

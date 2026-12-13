@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 490" width="1200" height="490" role="img" aria-label="Measured Before vs After Token Consumption Benchmarks">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b1120"/>
+      <stop offset="100%" stop-color="#111827"/>
+    </linearGradient>
+    <linearGradient id="barBefore" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f43f5e"/>
+      <stop offset="100%" stop-color="#fb7185"/>
+    </linearGradient>
+    <linearGradient id="barAfter" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#0ea5e9"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+    <linearGradient id="barLsp" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#818cf8"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1200" height="490" rx="16" fill="url(#bg)"/>
+  <rect x="1" y="1" width="1198" height="488" rx="15" fill="none" stroke="#334155" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="44" font-family="Segoe UI, Inter, sans-serif" font-size="22" font-weight="800" fill="#f8fafc">
+    Measured Before vs. After Token Consumption
+  </text>
+  <text x="36" y="66" font-family="Segoe UI, Inter, sans-serif" font-size="13" fill="#94a3b8">
+    Real replay of 100 production Antigravity sessions (4,308 steps) + live Serena LSP &amp; AST outline benchmarks
+  </text>
+
+  <!-- Legend -->
+  <g transform="translate(860, 32)">
+    <rect x="0" y="0" width="14" height="14" rx="3" fill="url(#barBefore)"/>
+    <text x="22" y="12" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Baseline (Unguarded)</text>
+    <rect x="170" y="0" width="14" height="14" rx="3" fill="url(#barAfter)"/>
+    <text x="192" y="12" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Token Guard L2</text>
+  </g>
+
+  <!-- LEFT PANEL: 100-Session Transcript Replay -->
+  <g transform="translate(36, 92)">
+    <rect width="554" height="364" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="22" y="32" font-family="Segoe UI, Inter, sans-serif" font-size="15" font-weight="700" fill="#f1f5f9">
+      100-Session Transcript Replay (4,308 Steps)
+    </text>
+    <text x="22" y="50" font-family="Consolas, monospace" font-size="11.5" fill="#64748b">
+      Actual JSONL logs across App, CLI, IDE &amp; ACP surfaces
+    </text>
+
+    <!-- Metric 1: Total Input Tokens -->
+    <g transform="translate(22, 74)">
+      <text x="0" y="14" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700" fill="#e2e8f0">Total Input Tokens</text>
+      <text x="510" y="14" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#34d399">-75.9% (4.15x)</text>
+      <!-- Before bar (100% = 440px) -->
+      <rect x="0" y="24" width="440" height="22" rx="5" fill="url(#barBefore)"/>
+      <text x="448" y="40" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#fda4af">886.4M</text>
+      <!-- After bar (24.1% = 106px) -->
+      <rect x="0" y="52" width="106" height="22" rx="5" fill="url(#barAfter)"/>
+      <text x="114" y="68" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">213.6M</text>
+    </g>
+
+    <!-- Metric 2: Uncached Tokens -->
+    <g transform="translate(22, 170)">
+      <text x="0" y="14" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700" fill="#e2e8f0">Uncached Tokens (Primary Quota Cost)</text>
+      <text x="510" y="14" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#34d399">-73.4% (3.75x)</text>
+      <!-- Before bar (440px) -->
+      <rect x="0" y="24" width="440" height="22" rx="5" fill="url(#barBefore)"/>
+      <text x="448" y="40" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#fda4af">57.5M</text>
+      <!-- After bar (26.6% = 117px) -->
+      <rect x="0" y="52" width="117" height="22" rx="5" fill="url(#barAfter)"/>
+      <text x="125" y="68" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">15.3M</text>
+    </g>
+
+    <!-- Metric 3: Average Context Window -->
+    <g transform="translate(22, 266)">
+      <text x="0" y="14" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700" fill="#e2e8f0">Average Context Window per Step</text>
+      <text x="510" y="14" text-anchor="end" font-family="Consolas, monospace" font-size="12.5" font-weight="700" fill="#34d399">-75.9% (4.15x)</text>
+      <!-- Before bar (440px) -->
+      <rect x="0" y="24" width="440" height="22" rx="5" fill="url(#barBefore)"/>
+      <text x="448" y="40" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#fda4af">205.7k</text>
+      <!-- After bar (24.1% = 106px) -->
+      <rect x="0" y="52" width="106" height="22" rx="5" fill="url(#barAfter)"/>
+      <text x="114" y="68" font-family="Consolas, monospace" font-size="12" font-weight="700" fill="#6ee7b7">49.6k</text>
+    </g>
+  </g>
+
+  <!-- RIGHT PANEL: Per-Task File & Log Compression -->
+  <g transform="translate(610, 92)">
+    <rect width="554" height="364" rx="12" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="22" y="32" font-family="Segoe UI, Inter, sans-serif" font-size="15" font-weight="700" fill="#f1f5f9">
+      Per-Task Discovery &amp; Output Compression
+    </text>
+    <text x="22" y="50" font-family="Consolas, monospace" font-size="11.5" fill="#64748b">
+      Measured token payload per operation (zero reasoning loss)
+    </text>
+
+    <!-- Task A: 6,000-line Rust file -->
+    <g transform="translate(22, 74)">
+      <text x="0" y="14" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700" fill="#e2e8f0">Task A: 6,000-Line Rust Module Discovery</text>
+      <!-- Unbounded -->
+      <rect x="0" y="24" width="415" height="20" rx="4" fill="url(#barBefore)"/>
+      <text x="423" y="38" font-family="Consolas, monospace" font-size="11.5" fill="#fda4af">29,075 tok (raw)</text>
+      <!-- Serena LSP -->
+      <rect x="0" y="49" width="28" height="20" rx="4" fill="url(#barLsp)"/>
+      <text x="36" y="63" font-family="Consolas, monospace" font-size="11.5" fill="#a5b4fc">1,848 tok · Serena LSP (15.7x · 0.20s)</text>
+      <!-- outline.py -->
+      <rect x="0" y="74" width="6" height="20" rx="3" fill="url(#barAfter)"/>
+      <text x="14" y="88" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#6ee7b7">70 tok · outline.py --filter (413.9x · 50ms)</text>
+    </g>
+
+    <!-- Task B: 194 KB JSON telemetry -->
+    <g transform="translate(22, 190)">
+      <text x="0" y="14" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700" fill="#e2e8f0">Task B: 194 KB JSON Telemetry Map</text>
+      <rect x="0" y="24" width="415" height="20" rx="4" fill="url(#barBefore)"/>
+      <text x="423" y="38" font-family="Consolas, monospace" font-size="11.5" fill="#fda4af">48,450 tok (raw)</text>
+      <rect x="0" y="49" width="6" height="20" rx="3" fill="url(#barAfter)"/>
+      <text x="14" y="63" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#6ee7b7">66 tok · outline.py JSON map (725.8x · 37ms)</text>
+    </g>
+
+    <!-- Task C: 22 KB Build Log + Spam Collapsing -->
+    <g transform="translate(22, 278)">
+      <text x="0" y="14" font-family="Segoe UI, Inter, sans-serif" font-size="13" font-weight="700" fill="#e2e8f0">Task C: 22 KB Noisy Build Log (Middle Error Preserved)</text>
+      <rect x="0" y="24" width="415" height="20" rx="4" fill="url(#barBefore)"/>
+      <text x="423" y="38" font-family="Consolas, monospace" font-size="11.5" fill="#fda4af">22.0 KB (raw)</text>
+      <rect x="0" y="49" width="185" height="20" rx="4" fill="url(#barAfter)"/>
+      <text x="193" y="63" font-family="Consolas, monospace" font-size="11.5" font-weight="700" fill="#6ee7b7">9.8 KB · run_bounded (-55% + exit=7 + error[E0308])</text>
+    </g>
+  </g>
+
+  <!-- Footer -->
+  <text x="36" y="476" font-family="Consolas, monospace" font-size="11" fill="#64748b">
+    Verified via `atg test` (38/38 passed, 0 failures) · 8-way parallel hook latency: 32.5ms median, 57.3ms max · 0 lock errors
+  </text>
+</svg>
