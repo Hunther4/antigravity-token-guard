@@ -3,11 +3,12 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zackruce/antigravity-token-guard/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.0.0"></a>
+  <a href="https://github.com/zackruce/antigravity-token-guard/releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.0-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.0.0"></a>
   <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Total_Tokens-4.15x_Less_(-75.9%25)-0ea5e9?style=for-the-badge" alt="4.15x Total Token Reduction"></a>
   <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Uncached_Burn-3.75x_Less_(-73.4%25)-6366f1?style=for-the-badge" alt="3.75x Uncached Burn Reduction"></a>
   <a href="#zero-quality-loss--zero-issues-guarantee"><img src="https://img.shields.io/badge/Quality_Loss-0%25_(Full--Res_Vision)-10b981?style=for-the-badge" alt="Zero Quality Loss"></a>
   <a href="#verification--test-suite"><img src="https://img.shields.io/badge/Test_Suite-38%2F38_Passed_(0_Issues)-22c55e?style=for-the-badge" alt="38/38 Tests Passed"></a>
+  <a href="AGENTS.md"><img src="https://img.shields.io/badge/AI_Ready-AGENTS.md_%7C_llms.txt-a855f7?style=for-the-badge" alt="AI Ready"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B_(stdlib_only)-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+">
   <img src="https://img.shields.io/badge/Platform-Windows_%7C_macOS_%7C_Linux-334155?style=for-the-badge" alt="Cross-Platform">
@@ -141,7 +142,7 @@ Why does Antigravity Token Guard save **73%–76% of tokens** without degrading 
 
 ## Download & Releases
 
-Download a standalone release archive directly from **[GitHub Releases (v1.0.0)](https://github.com/zackruce/antigravity-token-guard/releases/tag/v1.0.0)** (Python 3.10+ stdlib only, zero `pip install` needed):
+Download a standalone release archive directly from **[GitHub Releases (v1.0.0)](https://github.com/zackruce/antigravity-token-guard/releases/latest)** (Python 3.10+ stdlib only, zero `pip install` needed):
 
 - **[`antigravity-token-guard-v1.0.0.zip`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.0.0/antigravity-token-guard-v1.0.0.zip)** (Windows / cross-platform)
 - **[`antigravity-token-guard-v1.0.0.tar.gz`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.0.0/antigravity-token-guard-v1.0.0.tar.gz)** (macOS / Linux)
