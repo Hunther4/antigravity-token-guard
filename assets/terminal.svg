@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 264" width="1200" height="264" role="img" aria-label="Antigravity Token Guard Animated CLI Showcase">
+  <defs>
+    <linearGradient id="termBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <style><![CDATA[
+      .m { font-family: 'JetBrains Mono', 'Fira Code', ui-monospace, Consolas, monospace; }
+      @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+      .cur { animation: blink 1s infinite; }
+    ]]></style>
+  </defs>
+
+  <rect x="2" y="2" width="1196" height="260" rx="16" fill="url(#termBg)" stroke="#334155" stroke-width="1.5"/>
+  <path d="M 2 18 Q 2 2 18 2 L 1182 2 Q 1198 2 1198 18 L 1198 38 L 2 38 Z" fill="#111827"/>
+  <circle cx="24" cy="20" r="6" fill="#ef4444"/>
+  <circle cx="44" cy="20" r="6" fill="#f59e0b"/>
+  <circle cx="64" cy="20" r="6" fill="#10b981"/>
+  <text x="600" y="24" text-anchor="middle" class="m" font-size="12" fill="#94a3b8">dev@local:~/antigravity-token-guard - zsh</text>
+
+  <g transform="translate(28, 70)">
+    <text x="0" y="0" class="m" font-size="13.5" fill="#34d399">$</text>
+    <text x="18" y="0" class="m" font-size="13.5" fill="#f8fafc">python ~/.gemini/bin/atg.py doctor</text>
+    <text x="456" y="0" class="m" font-size="13" fill="#34d399">
+      OK 5-layer hooks active &#x2022; fail-open verified &#x2022; Vision 100%
+      <animate attributeName="opacity" values="0.45;1;0.45" dur="4s" begin="0s" repeatCount="indefinite"/>
+    </text>
+  </g>
+
+  <g transform="translate(28, 110)">
+    <text x="0" y="0" class="m" font-size="13.5" fill="#34d399">$</text>
+    <text x="18" y="0" class="m" font-size="13.5" fill="#f8fafc">python ~/.gemini/bin/atg.py test</text>
+    <text x="456" y="0" class="m" font-size="13" fill="#38bdf8">
+      OK 38/38 passed &#x2022; 0 lock errors &#x2022; 32.5ms median hook
+      <animate attributeName="opacity" values="0.45;1;0.45" dur="4s" begin="1s" repeatCount="indefinite"/>
+    </text>
+  </g>
+
+  <g transform="translate(28, 150)">
+    <text x="0" y="0" class="m" font-size="13.5" fill="#34d399">$</text>
+    <text x="18" y="0" class="m" font-size="13.5" fill="#f8fafc">python ~/.gemini/bin/atg.py report 30 --by-tool</text>
+    <text x="456" y="0" class="m" font-size="13" fill="#a5b4fc">
+      OK 886.4M -&gt; 213.6M total (4.15x) &#x2022; 57.5M -&gt; 15.3M uncached
+      <animate attributeName="opacity" values="0.45;1;0.45" dur="4s" begin="2s" repeatCount="indefinite"/>
+    </text>
+  </g>
+
+  <g transform="translate(28, 190)">
+    <text x="0" y="0" class="m" font-size="13.5" fill="#34d399">$</text>
+    <text x="18" y="0" class="m" font-size="13.5" fill="#f8fafc">python ~/.gemini/bin/atg.py outline src/app.rs</text>
+    <text x="456" y="0" class="m" font-size="13" fill="#fbbf24">
+      OK 29,075 tok -&gt; 70 tok (413.9x smaller in 50ms)
+      <animate attributeName="opacity" values="0.45;1;0.45" dur="4s" begin="3s" repeatCount="indefinite"/>
+    </text>
+  </g>
+
+  <g transform="translate(28, 232)">
+    <text x="0" y="0" class="m" font-size="13.5" fill="#34d399">$</text>
+    <text x="18" y="0" class="m" font-size="13.5" fill="#64748b">ctx:49.6k (21%) | cache:95% | quota:87% | zero quality loss</text>
+    <rect x="498" y="-12" width="9" height="16" rx="1.5" fill="#38bdf8" class="cur"/>
+  </g>
+</svg>

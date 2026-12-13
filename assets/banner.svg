@@ -1,108 +1,195 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 364" width="1200" height="364" role="img" aria-label="Antigravity Token Guard — Unified Zero-Quality-Loss Token-Saving Pipeline">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 372" width="1200" height="372" role="img" aria-label="Antigravity Token Guard - Unified Zero-Quality-Loss Token-Saving Pipeline">
   <defs>
     <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0b1120"/>
-      <stop offset="50%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#111827"/>
+      <stop offset="0%" stop-color="#050816"/>
+      <stop offset="50%" stop-color="#0b1224"/>
+      <stop offset="100%" stop-color="#0f172a"/>
     </linearGradient>
     <linearGradient id="accentGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#818cf8"/>
-      <stop offset="100%" stop-color="#34d399"/>
+      <stop offset="0%" stop-color="#38bdf8">
+        <animate attributeName="stop-color" values="#38bdf8;#818cf8;#34d399;#38bdf8" dur="6s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="50%" stop-color="#818cf8">
+        <animate attributeName="stop-color" values="#818cf8;#34d399;#38bdf8;#818cf8" dur="6s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="100%" stop-color="#34d399">
+        <animate attributeName="stop-color" values="#34d399;#38bdf8;#818cf8;#34d399" dur="6s" repeatCount="indefinite"/>
+      </stop>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#f8fafc">
+        <animate attributeName="stop-color" values="#f8fafc;#7dd3fc;#a5b4fc;#f8fafc" dur="7s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="60%" stop-color="#e0f2fe">
+        <animate attributeName="stop-color" values="#e0f2fe;#6ee7b7;#38bdf8;#e0f2fe" dur="7s" repeatCount="indefinite"/>
+      </stop>
+      <stop offset="100%" stop-color="#a5b4fc">
+        <animate attributeName="stop-color" values="#a5b4fc;#38bdf8;#6ee7b7;#a5b4fc" dur="7s" repeatCount="indefinite"/>
+      </stop>
     </linearGradient>
     <linearGradient id="shieldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#38bdf8"/>
       <stop offset="100%" stop-color="#6366f1"/>
     </linearGradient>
-    <radialGradient id="glow1" cx="18%" cy="30%" r="45%">
-      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.18"/>
+    <radialGradient id="glow1" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.24"/>
       <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
     </radialGradient>
-    <radialGradient id="glow2" cx="85%" cy="75%" r="45%">
-      <stop offset="0%" stop-color="#34d399" stop-opacity="0.14"/>
+    <radialGradient id="glow2" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.20"/>
       <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow3" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#818cf8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#818cf8" stop-opacity="0"/>
     </radialGradient>
     <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
       <path d="M 32 0 L 0 0 0 32" fill="none" stroke="#1e293b" stroke-width="0.7" opacity="0.55"/>
     </pattern>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="3.8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <clipPath id="cardClip">
+      <rect x="1.5" y="1.5" width="1197" height="369" rx="16"/>
+    </clipPath>
+    <style><![CDATA[
+      .sans { font-family: 'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, sans-serif; }
+      .mono { font-family: 'JetBrains Mono', Consolas, SFMono-Regular, Menlo, monospace; }
+    ]]></style>
   </defs>
 
-  <!-- Background -->
-  <rect width="1200" height="364" rx="16" fill="url(#bgGrad)"/>
-  <rect width="1200" height="364" rx="16" fill="url(#grid)"/>
-  <rect width="1200" height="364" rx="16" fill="url(#glow1)"/>
-  <rect width="1200" height="364" rx="16" fill="url(#glow2)"/>
-  <rect x="1" y="1" width="1198" height="362" rx="15" fill="none" stroke="#334155" stroke-width="1.5"/>
+  <g clip-path="url(#cardClip)">
+    <rect width="1200" height="372" rx="16" fill="url(#bgGrad)"/>
+    <rect width="1200" height="372" rx="16" fill="url(#grid)"/>
 
-  <!-- Top accent line -->
-  <rect x="0" y="0" width="1200" height="4" rx="2" fill="url(#accentGrad)"/>
+    <!-- Breathing Cyber Orbs -->
+    <circle cx="210" cy="110" r="210" fill="url(#glow1)">
+      <animate attributeName="r" values="195;235;195" dur="7.5s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="1020" cy="270" r="220" fill="url(#glow2)">
+      <animate attributeName="r" values="200;245;200" dur="8.5s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="720" cy="60" r="180" fill="url(#glow3)">
+      <animate attributeName="r" values="165;205;165" dur="9s" repeatCount="indefinite"/>
+    </circle>
 
-  <!-- Shield / Guard Emblem -->
-  <g transform="translate(64, 48)">
-    <rect x="0" y="0" width="96" height="96" rx="22" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
-    <path d="M48 16 L76 28 V50 C76 68 64 81 48 87 C32 81 20 68 20 50 V28 Z" fill="url(#shieldGrad)" opacity="0.18"/>
-    <path d="M48 16 L76 28 V50 C76 68 64 81 48 87 C32 81 20 68 20 50 V28 Z" fill="none" stroke="url(#shieldGrad)" stroke-width="2.8" stroke-linejoin="round"/>
-    <!-- Lightning / Token bolt inside shield -->
-    <path d="M51 31 L36 53 H48 L45 71 L60 49 H48 Z" fill="#34d399"/>
+    <!-- Floating Ambient Particles -->
+    <circle cx="930" cy="54" r="2.3" fill="#38bdf8" opacity="0.75">
+      <animate attributeName="cy" values="54;36;54" dur="4.2s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.25;0.95;0.25" dur="4.2s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="1040" cy="96" r="2.6" fill="#34d399" opacity="0.7">
+      <animate attributeName="cy" values="96;74;96" dur="5.0s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.2;0.9;0.2" dur="5.0s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="1110" cy="64" r="2.1" fill="#818cf8" opacity="0.7">
+      <animate attributeName="cy" values="64;44;64" dur="3.9s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.2;0.85;0.2" dur="3.9s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="990" cy="140" r="1.9" fill="#fbbf24" opacity="0.65">
+      <animate attributeName="cy" values="140;122;140" dur="4.7s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.2;0.85;0.2" dur="4.7s" repeatCount="indefinite"/>
+    </circle>
+
+    <!-- Top animated cyber-gradient bar -->
+    <rect x="0" y="0" width="1200" height="4.5" fill="url(#accentGrad)"/>
+
+    <!-- Shield / Guard Emblem -->
+    <g transform="translate(64, 48)">
+      <rect x="0" y="0" width="96" height="96" rx="22" fill="#0f172a" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5"/>
+      <circle cx="48" cy="48" r="42" fill="none" stroke="#38bdf8" stroke-opacity="0.22" stroke-width="1" stroke-dasharray="4 5">
+        <animateTransform attributeName="transform" type="rotate" from="0 48 48" to="360 48 48" dur="22s" repeatCount="indefinite"/>
+      </circle>
+      <path d="M48 16 L76 28 V50 C76 68 64 81 48 87 C32 81 20 68 20 50 V28 Z" fill="url(#shieldGrad)" opacity="0.22"/>
+      <path d="M48 16 L76 28 V50 C76 68 64 81 48 87 C32 81 20 68 20 50 V28 Z" fill="none" stroke="url(#shieldGrad)" stroke-width="2.8" stroke-linejoin="round" filter="url(#glow)"/>
+      <!-- Pulsing Lightning / Token bolt inside shield -->
+      <path d="M51 31 L36 53 H48 L45 71 L60 49 H48 Z" fill="#34d399" filter="url(#glow)">
+        <animate attributeName="opacity" values="0.7;1;0.7" dur="2s" repeatCount="indefinite"/>
+      </path>
+    </g>
+
+    <!-- Title & Pulsing Zero Quality Loss Pill -->
+    <text x="184" y="88" class="sans" font-size="40" font-weight="800" fill="url(#titleGrad)" letter-spacing="-0.8" filter="url(#glow)">
+      Antigravity Token Guard
+    </text>
+
+    <g transform="translate(678, 59)">
+      <rect x="0" y="0" width="186" height="28" rx="14" fill="#064e3b" stroke="#10b981" stroke-width="1.3">
+        <animate attributeName="stroke-opacity" values="0.45;1;0.45" dur="2.1s" repeatCount="indefinite"/>
+      </rect>
+      <circle cx="16" cy="14" r="4" fill="#34d399" filter="url(#glow)">
+        <animate attributeName="opacity" values="1;0.35;1" dur="1.7s" repeatCount="indefinite"/>
+      </circle>
+      <text x="101" y="18.5" text-anchor="middle" class="sans" font-size="11.8" font-weight="800" fill="#6ee7b7" letter-spacing="0.6">
+        0 QUALITY LOSS
+      </text>
+    </g>
+
+    <text x="184" y="122" class="sans" font-size="18" font-weight="400" fill="#cbd5e1">
+      Unified 5-layer token-saving &amp; prompt-cache pipeline for Google Antigravity (App &#x2022; CLI &#x2022; IDE &#x2022; ACP)
+    </text>
+    <text x="184" y="148" class="mono" font-size="13.2" fill="#94a3b8">
+      PreToolUse Hooks &#x2022; Serena LSP REPL &#x2022; AST Outliner &#x2022; Bounded Runner &#x2022; Idle Compactor &#x2022; Live Telemetry
+    </text>
+
+    <!-- AI / Manual Setup Callout (Preserved!) -->
+    <rect x="64" y="176" width="1072" height="36" rx="10" fill="#0f1c2e" stroke="#38bdf8" stroke-opacity="0.50" stroke-width="1.2"/>
+    <circle cx="84" cy="194" r="4.5" fill="#34d399" filter="url(#glow)">
+      <animate attributeName="opacity" values="1;0.35;1" dur="1.8s" repeatCount="indefinite"/>
+    </circle>
+    <circle cx="84" cy="194" r="4.5" fill="none" stroke="#34d399" stroke-width="1.4">
+      <animate attributeName="r" values="4.5;10;4.5" dur="1.8s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.75;0;0.75" dur="1.8s" repeatCount="indefinite"/>
+    </circle>
+    <text x="100" y="199" class="sans" font-size="14.5" font-weight="600" fill="#e0f2fe">
+      Install manually - or give this repo link to your local AI and ask it to clone &amp; set it up on your PC.
+    </text>
+
+    <!-- 4 Measured KPI Cards with Pulsing Accents -->
+    <g transform="translate(64, 234)">
+      <rect width="252" height="90" rx="12" fill="#0f172a" fill-opacity="0.92" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1.5">
+        <animate attributeName="stroke-opacity" values="0.35;0.9;0.35" dur="2.6s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="0" y="0" width="5" height="90" rx="2.5" fill="#38bdf8"/>
+      <text x="20" y="36" class="sans" font-size="26" font-weight="800" fill="#38bdf8" filter="url(#glow)">4.15x Less</text>
+      <text x="20" y="58" class="sans" font-size="12.5" font-weight="600" fill="#e2e8f0">Total Input Tokens (-75.9%)</text>
+      <text x="20" y="76" class="mono" font-size="11" fill="#94a3b8">886.4M -&gt; 213.6M (4,308 steps)</text>
+    </g>
+
+    <g transform="translate(336, 234)">
+      <rect width="252" height="90" rx="12" fill="#0f172a" fill-opacity="0.92" stroke="#818cf8" stroke-opacity="0.45" stroke-width="1.5">
+        <animate attributeName="stroke-opacity" values="0.35;0.9;0.35" dur="2.9s" begin="0.5s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="0" y="0" width="5" height="90" rx="2.5" fill="#818cf8"/>
+      <text x="20" y="36" class="sans" font-size="26" font-weight="800" fill="#a5b4fc" filter="url(#glow)">3.75x Less</text>
+      <text x="20" y="58" class="sans" font-size="12.5" font-weight="600" fill="#e2e8f0">Uncached Burn (-73.4%)</text>
+      <text x="20" y="76" class="mono" font-size="11" fill="#94a3b8">57.5M -&gt; 15.3M (100 sessions)</text>
+    </g>
+
+    <g transform="translate(608, 234)">
+      <rect width="252" height="90" rx="12" fill="#0f172a" fill-opacity="0.92" stroke="#34d399" stroke-opacity="0.45" stroke-width="1.5">
+        <animate attributeName="stroke-opacity" values="0.35;0.9;0.35" dur="2.5s" begin="1.0s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="0" y="0" width="5" height="90" rx="2.5" fill="#34d399"/>
+      <text x="20" y="36" class="sans" font-size="26" font-weight="800" fill="#34d399" filter="url(#glow)">100% Fidelity</text>
+      <text x="20" y="58" class="sans" font-size="12.5" font-weight="600" fill="#e2e8f0">Vision &amp; Code Untouched</text>
+      <text x="20" y="76" class="mono" font-size="11" fill="#94a3b8">Images/PDFs full-res &#x2022; fail-open</text>
+    </g>
+
+    <g transform="translate(880, 234)">
+      <rect width="256" height="90" rx="12" fill="#0f172a" fill-opacity="0.92" stroke="#f59e0b" stroke-opacity="0.45" stroke-width="1.5">
+        <animate attributeName="stroke-opacity" values="0.35;0.9;0.35" dur="2.8s" begin="1.5s" repeatCount="indefinite"/>
+      </rect>
+      <rect x="0" y="0" width="5" height="90" rx="2.5" fill="#f59e0b"/>
+      <text x="20" y="36" class="sans" font-size="26" font-weight="800" fill="#fbbf24" filter="url(#glow)">38/38 Passed</text>
+      <text x="20" y="58" class="sans" font-size="12.5" font-weight="600" fill="#e2e8f0">0 Issues &#x2022; 32.5ms Median Hook</text>
+      <text x="20" y="76" class="mono" font-size="11" fill="#94a3b8">Win &#x2022; macOS &#x2022; Linux &#x2022; stdlib only</text>
+    </g>
   </g>
 
-  <!-- Title & Subtitle -->
-  <text x="184" y="88" font-family="Segoe UI, Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="40" font-weight="800" fill="#f8fafc" letter-spacing="-0.8">
-    Antigravity Token Guard
-  </text>
-  <rect x="678" y="59" width="176" height="28" rx="14" fill="#064e3b" stroke="#10b981" stroke-width="1"/>
-  <text x="766" y="78" text-anchor="middle" font-family="Segoe UI, Inter, sans-serif" font-size="12" font-weight="700" fill="#6ee7b7" letter-spacing="0.6">
-    ZERO QUALITY LOSS
-  </text>
-
-  <text x="184" y="122" font-family="Segoe UI, Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="18" font-weight="400" fill="#cbd5e1">
-    Unified 5-layer token-saving &amp; prompt-cache pipeline for Google Antigravity (App · CLI · IDE · ACP)
-  </text>
-  <text x="184" y="148" font-family="Consolas, SFMono-Regular, Menlo, monospace" font-size="13.5" fill="#94a3b8">
-    PreToolUse Hooks · Serena LSP REPL · AST Outliner · Bounded Runner · Idle Compactor · Live Telemetry
-  </text>
-
-  <!-- AI / Manual Setup Callout -->
-  <rect x="64" y="174" width="1072" height="36" rx="10" fill="#0f1c2e" stroke="#38bdf8" stroke-opacity="0.45" stroke-width="1"/>
-  <circle cx="84" cy="192" r="4.5" fill="#34d399"/>
-  <text x="100" y="197" font-family="Segoe UI, Inter, -apple-system, BlinkMacSystemFont, sans-serif" font-size="14.5" font-weight="600" fill="#e0f2fe">
-    Install manually — or give this repo link to your local AI and ask it to clone &amp; set it up on your PC.
-  </text>
-
-  <!-- 4 Measured KPI Cards -->
-  <!-- Card 1 -->
-  <g transform="translate(64, 232)">
-    <rect width="252" height="86" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
-    <rect x="0" y="0" width="4" height="86" rx="2" fill="#38bdf8"/>
-    <text x="20" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="26" font-weight="800" fill="#38bdf8">4.15x Faster</text>
-    <text x="20" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Total Input Tokens (-75.9%)</text>
-    <text x="20" y="73" font-family="Consolas, monospace" font-size="11" fill="#64748b">886.4M -&gt; 213.6M (4,308 steps)</text>
-  </g>
-
-  <!-- Card 2 -->
-  <g transform="translate(336, 232)">
-    <rect width="252" height="86" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
-    <rect x="0" y="0" width="4" height="86" rx="2" fill="#818cf8"/>
-    <text x="20" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="26" font-weight="800" fill="#a5b4fc">3.75x Less Burn</text>
-    <text x="20" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Uncached Tokens (-73.4%)</text>
-    <text x="20" y="73" font-family="Consolas, monospace" font-size="11" fill="#64748b">57.5M -&gt; 15.3M (100 sessions)</text>
-  </g>
-
-  <!-- Card 3 -->
-  <g transform="translate(608, 232)">
-    <rect width="252" height="86" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
-    <rect x="0" y="0" width="4" height="86" rx="2" fill="#34d399"/>
-    <text x="20" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="26" font-weight="800" fill="#34d399">100% Fidelity</text>
-    <text x="20" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">Vision &amp; Code Untouched</text>
-    <text x="20" y="73" font-family="Consolas, monospace" font-size="11" fill="#64748b">Images/PDFs full-res · fail-open</text>
-  </g>
-
-  <!-- Card 4 -->
-  <g transform="translate(880, 232)">
-    <rect width="256" height="86" rx="12" fill="#0f172a" fill-opacity="0.9" stroke="#1e293b" stroke-width="1.5"/>
-    <rect x="0" y="0" width="4" height="86" rx="2" fill="#f59e0b"/>
-    <text x="20" y="34" font-family="Segoe UI, Inter, sans-serif" font-size="26" font-weight="800" fill="#fbbf24">38/38 Passed</text>
-    <text x="20" y="56" font-family="Segoe UI, Inter, sans-serif" font-size="12.5" font-weight="600" fill="#e2e8f0">0 Issues · 32.5ms Median Hook</text>
-    <text x="20" y="73" font-family="Consolas, monospace" font-size="11" fill="#64748b">Win · macOS · Linux · stdlib only</text>
-  </g>
+  <rect x="1.5" y="1.5" width="1197" height="369" rx="16" fill="none" stroke="url(#accentGrad)" stroke-opacity="0.55" stroke-width="1.6"/>
 </svg>

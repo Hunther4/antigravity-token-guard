@@ -187,6 +187,10 @@ python install.py --target /tmp/test-gemini-home
 
 ## Unified `atg` CLI Reference
 
+<p align="center">
+  <img src="assets/terminal.svg" alt="Antigravity Token Guard — Live atg CLI Showcase (doctor, report, outline, test)" width="100%" />
+</p>
+
 Everything in the pipeline is accessible through one unified command:
 
 ```bash
@@ -208,6 +212,9 @@ python ~/.gemini/bin/atg.py <command> [options]
 
 ## Configuration (Environment Variables)
 
+<details>
+<summary><strong>Expand All Configurable Environment Variables &amp; Default Thresholds</strong></summary>
+
 All thresholds are configurable via environment variables without editing code:
 
 | Variable | Default | Purpose |
@@ -221,18 +228,26 @@ All thresholds are configurable via environment variables without editing code:
 | `ATG_PREFIX_GUARD_CTX` | `80000` | Context threshold above which editing `GEMINI.md` / `hooks.json` asks first |
 | `ATG_IDLE_GAP_SECONDS` | `300` | Idle gap (5m) before emitting a 0-token cache-TTL UI tip |
 
+</details>
 ---
 
 ## Optional: Serena LSP MCP Integration
+
+<details>
+<summary><strong>Expand Serena LSP REPL Setup &amp; Verification Steps</strong></summary>
 
 To enable 2-tool batched LSP queries (`initial_instructions` + `serena_repl`):
 1. Merge `examples/mcp_config.serena.json` into `~/.gemini/config/mcp_config.json` (or `~/.gemini/antigravity/mcp_config.json`).
 2. Run `python ~/.gemini/bin/atg.py serena --trust "/path/to/your/repos/**"` to enable `repl_only_mode: true` and disable the browser dashboard.
 3. Verify with `python ~/.gemini/bin/atg.py test` — Section 4 runs a live Serena MCP handshake and batched query probe automatically.
 
+</details>
 ---
 
 ## Verification & Test Suite
+
+<details>
+<summary><strong>Expand 38-Check Self-Contained Regression, Concurrency &amp; Replay Suite Breakdown</strong></summary>
 
 Run `python ~/.gemini/bin/atg.py test` at any time. The suite is **100% self-contained** (uses synthetic 6,000-line Rust, 194 KB JSON, YAML, TOML, diff, and log fixtures) and verifies:
 
@@ -242,14 +257,19 @@ Run `python ~/.gemini/bin/atg.py test` at any time. The suite is **100% self-con
 - **Section 4 (4 checks, auto-enabled when Serena is installed):** `agy mcp list`, live MCP handshake, `initial_instructions` session, and live `serena_repl` batched query.
 - **Section 5 (Benchmark):** Live before-vs-after discovery comparison + 100-session transcript replay.
 
+</details>
 ---
 
 ## Troubleshooting
+
+<details>
+<summary><strong>Expand Common Troubleshooting &amp; Rollback Tips</strong></summary>
 
 - **Hooks not firing?** Run `python ~/.gemini/bin/atg.py doctor` to verify `hooks.json` syntax and script paths.
 - **Need to read a huge minified line?** Pass `ByteOffset` (or `ContentOffset`) — Token Guard always passes offset reads through untouched. Or simply retry the read once.
 - **Want to undo a background compaction?** Native `agy conversations compact --undo` works out of the box for any backup within the 7-day retention window.
 
+</details>
 ---
 
 ## FAQ
@@ -283,6 +303,9 @@ Yes — see <a href="AGENTS.md">AGENTS.md</a> and <a href="llms.txt">llms.txt</a
 
 ## Repository Structure
 
+<details>
+<summary><strong>Expand Complete Repository Directory Tree</strong></summary>
+
 ```text
 antigravity-token-guard/
 ├── README.md                       # Full documentation, real benchmarks & architecture
@@ -297,7 +320,8 @@ antigravity-token-guard/
 │   ├── banner.svg                  # Custom dark-mode hero banner
 │   ├── benchmark-savings.svg       # Real measured before/after benchmark chart
 │   ├── pipeline-architecture.svg   # 5-layer architecture + Vision bypass diagram
-│   └── tool-payload-breakdown.svg  # 30-day production tool payload breakdown chart
+│   ├── tool-payload-breakdown.svg  # 30-day production tool payload breakdown chart
+│   └── terminal.svg                # Animated atg CLI live session showcase
 ├── bin/
 │   ├── atg.py                      # Unified CLI entrypoint
 │   ├── token_guard.py              # PreInvocation + PreToolUse fail-open hook
@@ -313,3 +337,5 @@ antigravity-token-guard/
 └── examples/
     └── mcp_config.serena.json      # Example Serena MCP server config
 ```
+
+</details>
