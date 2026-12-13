@@ -3,6 +3,7 @@
 </p>
 
 <p align="center">
+  <a href="https://github.com/zackruce/antigravity-token-guard/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.0.0"></a>
   <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Total_Tokens-4.15x_Less_(-75.9%25)-0ea5e9?style=for-the-badge" alt="4.15x Total Token Reduction"></a>
   <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Uncached_Burn-3.75x_Less_(-73.4%25)-6366f1?style=for-the-badge" alt="3.75x Uncached Burn Reduction"></a>
   <a href="#zero-quality-loss--zero-issues-guarantee"><img src="https://img.shields.io/badge/Quality_Loss-0%25_(Full--Res_Vision)-10b981?style=for-the-badge" alt="Zero Quality Loss"></a>
@@ -135,6 +136,17 @@ Why does Antigravity Token Guard save **73%–76% of tokens** without degrading 
 | **Never Blocks Critical Work** | Every guard is **fail-open** (malformed JSON, empty stdin, missing transcripts, or lock timeouts always return `allow` with exit code `0`). Both duplicate-read and single-line spill guards allow immediate explicit retries. |
 | **Preserves Middle Errors & Exit Codes** | `run_bounded.py` never hides a failure buried in the middle of a build log and always propagates the exact exit code. |
 | **Zero Concurrency Races** | Cross-platform advisory file locking + atomic temp-file `os.replace` verified under 8-way parallel hook stress (`0` lock errors, `32.5ms` median). |
+
+---
+
+## Download & Releases
+
+Download a standalone release archive directly from **[GitHub Releases (v1.0.0)](https://github.com/zackruce/antigravity-token-guard/releases/tag/v1.0.0)** (Python 3.10+ stdlib only, zero `pip install` needed):
+
+- **[`antigravity-token-guard-v1.0.0.zip`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.0.0/antigravity-token-guard-v1.0.0.zip)** (Windows / cross-platform)
+- **[`antigravity-token-guard-v1.0.0.tar.gz`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.0.0/antigravity-token-guard-v1.0.0.tar.gz)** (macOS / Linux)
+
+> **Prefer automated setup?** Give `https://github.com/zackruce/antigravity-token-guard` to your local AI and ask it to clone and set it up on your PC (it will follow [`AGENTS.md`](AGENTS.md)).
 
 ---
 
