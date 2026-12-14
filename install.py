@@ -18,10 +18,13 @@ import platform
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
 
 BIN_SCRIPTS = (
+    "_common.py",
     "atg.py",
     "token_guard.py",
     "outline.py",
@@ -33,9 +36,41 @@ BIN_SCRIPTS = (
 )
 
 
+def _atomic_write_text(path: str, content: str) -> None:
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", suffix=".tmp", dir=parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        delay = 0.02
+        for attempt in range(4):
+            try:
+                os.replace(tmp_path, path)
+                return
+            except PermissionError:
+                if attempt == 3 or os.name != "nt":
+                    raise
+                time.sleep(delay)
+                delay *= 2
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_write_json(path: str, data: object) -> None:
+    _atomic_write_text(path, json.dumps(data, indent=2) + "\n")
+
+
 def _copy_file(src: str, dst: str, backup: bool = False) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if backup and os.path.isfile(dst):
+    if backup and os.path.isfile(dst) and not os.path.exists(dst + ".bak"):
         try:
             with open(src, "rb") as f_src, open(dst, "rb") as f_dst:
                 if f_src.read() != f_dst.read():
@@ -45,24 +80,30 @@ def _copy_file(src: str, dst: str, backup: bool = False) -> None:
     shutil.copy2(src, dst)
 
 
-def _rewrite_hook_python(node, py_cmd: str) -> None:
+def _rewrite_hook_python(node, py_cmd: str, target_dir: str) -> None:
+    guard_script = f'"{os.path.abspath(os.path.join(target_dir, "bin", "token_guard.py"))}"'
     if isinstance(node, dict):
         cmd = node.get("command")
-        if isinstance(cmd, str) and cmd.startswith("python "):
-            node["command"] = f"{py_cmd} {cmd[len('python '):]}"
+        if isinstance(cmd, str):
+            if cmd.startswith("python "):
+                cmd = f"{py_cmd} {cmd[len('python '):]}"
+            if "../bin/token_guard.py" in cmd:
+                cmd = cmd.replace("../bin/token_guard.py", guard_script)
+            node["command"] = cmd
         for val in node.values():
-            _rewrite_hook_python(val, py_cmd)
+            _rewrite_hook_python(val, py_cmd, target_dir)
     elif isinstance(node, list):
         for item in node:
-            _rewrite_hook_python(item, py_cmd)
+            _rewrite_hook_python(item, py_cmd, target_dir)
 
 
-def _merge_hooks(hooks_src: str, hooks_dst: str) -> None:
+def _merge_hooks(hooks_src: str, hooks_dst: str, target_dir: str | None = None) -> None:
     os.makedirs(os.path.dirname(hooks_dst), exist_ok=True)
     with open(hooks_src, "r", encoding="utf-8") as fh:
         new_hooks = json.load(fh)
     py_cmd = f'"{os.path.abspath(sys.executable)}"'
-    _rewrite_hook_python(new_hooks.get("token-guard"), py_cmd)
+    resolved_target = target_dir or os.path.dirname(os.path.dirname(os.path.abspath(hooks_dst)))
+    _rewrite_hook_python(new_hooks.get("token-guard"), py_cmd, resolved_target)
     if os.path.isfile(hooks_dst):
         try:
             with open(hooks_dst, "r", encoding="utf-8") as fh:
@@ -70,14 +111,13 @@ def _merge_hooks(hooks_src: str, hooks_dst: str) -> None:
             if not isinstance(existing, dict):
                 existing = {}
         except Exception:
-            shutil.copy2(hooks_dst, hooks_dst + ".bak")
+            if not os.path.exists(hooks_dst + ".bak"):
+                shutil.copy2(hooks_dst, hooks_dst + ".bak")
             existing = {}
     else:
         existing = {}
     existing["token-guard"] = new_hooks["token-guard"]
-    with open(hooks_dst, "w", encoding="utf-8") as fh:
-        json.dump(existing, fh, indent=2)
-        fh.write("\n")
+    _atomic_write_json(hooks_dst, existing)
 
 
 def _configure_statusline(gemini_root: str) -> None:
@@ -111,9 +151,7 @@ def _configure_statusline(gemini_root: str) -> None:
         "enabled": True,
         "stack_with_default": True,
     }
-    with open(settings_path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
+    _atomic_write_json(settings_path, data)
 
 
 def _install_schedule(gemini_root: str) -> None:
@@ -159,9 +197,7 @@ def _uninstall(gemini_root: str) -> int:
                 existing = json.load(fh)
             if isinstance(existing, dict) and "token-guard" in existing:
                 existing.pop("token-guard", None)
-                with open(hooks_p, "w", encoding="utf-8") as fh:
-                    json.dump(existing, fh, indent=2)
-                    fh.write("\n")
+                _atomic_write_json(hooks_p, existing)
                 print("Removed token-guard entry from config/hooks.json (other hooks preserved).")
         except Exception as exc:
             print(f"Warning: could not update {hooks_p}: {exc}", file=sys.stderr)
@@ -177,9 +213,7 @@ def _uninstall(gemini_root: str) -> int:
                 and "statusline.py" in str(sdata["statusLine"].get("command") or "")
             ):
                 sdata.pop("statusLine", None)
-                with open(settings_p, "w", encoding="utf-8") as fh:
-                    json.dump(sdata, fh, indent=2)
-                    fh.write("\n")
+                _atomic_write_json(settings_p, sdata)
                 print("Removed Token Guard statusLine from antigravity-cli/settings.json.")
         except Exception as exc:
             print(f"Warning: could not update {settings_p}: {exc}", file=sys.stderr)
@@ -192,6 +226,17 @@ def _uninstall(gemini_root: str) -> int:
     elif os.path.isfile(gem_md):
         os.remove(gem_md)
         removed += 1
+
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["schtasks", "/Delete", "/TN", "AntigravityIdleCompact", "/F"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=False,
+            )
+        except OSError:
+            pass
 
     print(f"Uninstall complete ({removed} file(s) removed).")
     return 0
@@ -227,6 +272,7 @@ def main() -> int:
     _merge_hooks(
         os.path.join(REPO_ROOT, "config", "hooks.json"),
         os.path.join(target, "config", "hooks.json"),
+        target_dir=target,
     )
 
     if not args.no_statusline:
@@ -244,6 +290,8 @@ def main() -> int:
     if not args.skip_tests:
         atg = os.path.join(target, "bin", "atg.py")
         env = os.environ.copy()
+        for var in ("TOKEN_GUARD_STATE", "TOKEN_GUARD_STATS", "ATG_STATE", "ATG_STATS"):
+            env.pop(var, None)
         env["GEMINI_HOME"] = target
         rc_doc = subprocess.run([sys.executable, atg, "doctor"], env=env).returncode
         rc_tst = subprocess.run([sys.executable, atg, "test"], env=env).returncode
