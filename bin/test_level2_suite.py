@@ -154,6 +154,8 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
         "__test_sl_conv__",
         "__test_sl2_conv__",
         "__test_noise_conv__",
+        "__test_minjs_conv__",
+        "__test_utf8_conv__",
         "__test_pi_conv__",
         "__test_chunk_conv__",
         "__test_idle_conv__",
@@ -398,6 +400,45 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             "ATG_* env var fallback works in token_guard.py & atg config",
             r_atg_env.get("overwrite") == {"limit": 12} and atg_cfg_ok,
             f"board={r_atg_env.get('overwrite')}, cfg={atg_cfg_ok}",
+        )
+
+        # High-noise minified bundle with >20KB single line: 1 retry (deny -> allow, never double-deny)
+        min_js = os.path.join(tmp_dir, "app.min.js")
+        with open(min_js, "w", encoding="utf-8") as fh:
+            fh.write("var x='" + ("a" * 25000) + "';\n")
+        conv_min = "__test_minjs_conv__"
+        rm1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_min, "stepIdx": 50,
+            "toolCall": {"name": "read_file", "args": {"Path": min_js}},
+        })
+        rm2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_min, "stepIdx": 51,
+            "toolCall": {"name": "read_file", "args": {"Path": min_js}},
+        })
+        check(
+            "Minified >20KB file (app.min.js) allows on first retry (single deny)",
+            rm1.get("decision") == "deny" and rm2.get("decision") == "allow",
+            f"{rm1.get('decision')}->{rm2.get('decision')}",
+        )
+
+        # UTF-8 non-ASCII payload + negative env_int clamping (no EndLine < StartLine)
+        r_utf8, _, rc_utf8 = run_hook(
+            {
+                "hookEventName": "PreToolUse",
+                "conversationId": "__test_utf8_conv__",
+                "stepIdx": 1,
+                "toolCall": {"name": "read_file", "args": {"Path": big_rs}},
+                "note": "café 日本語 🚀",
+            },
+            env_extra={"TOKEN_GUARD_UNBOUNDED_CAP_LINES": "-5"},
+        )
+        ov_utf8 = r_utf8.get("overwrite", {})
+        check(
+            "UTF-8 payload + negative env_int clamps safely (EndLine >= StartLine)",
+            rc_utf8 == 0
+            and r_utf8.get("decision") == "allow"
+            and int(ov_utf8.get("EndLine", 0)) >= int(ov_utf8.get("StartLine", 1)),
+            str(ov_utf8),
         )
 
         r1, _, _ = run_hook({
@@ -751,6 +792,35 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
             p_chk1.returncode == 1 and p_tune.returncode == 0 and p_chk2.returncode == 0,
             f"rc={p_chk1.returncode}->{p_tune.returncode}->{p_chk2.returncode}",
         )
+
+        # Indented YAML list + missing key handling in configure_serena.py
+        serena_ind = os.path.join(tmp_dir, "serena_indented.yml")
+        open(serena_ind, "w", encoding="utf-8").write(
+            "web_dashboard: true\n"
+            "default_modes:\n"
+            "  - interactive\n"
+            "  - editing\n"
+        )
+        pi_chk1 = subprocess.run([sys.executable, cs_py, "--config", serena_ind, "--check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pi_tune = subprocess.run([sys.executable, cs_py, "--config", serena_ind], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pi_chk2 = subprocess.run([sys.executable, cs_py, "--config", serena_ind, "--check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        ind_txt = open(serena_ind, "r", encoding="utf-8").read()
+        check(
+            "configure_serena.py handles 2-space lists & missing keys cleanly",
+            pi_chk1.returncode == 1 and pi_tune.returncode == 0 and pi_chk2.returncode == 0
+            and "interactive" not in ind_txt and "web_dashboard: false" in ind_txt,
+            f"rc={pi_chk1.returncode}->{pi_tune.returncode}->{pi_chk2.returncode}",
+        )
+
+    # run_bounded.py single long line truncation & non-overlapping HEAD/TAIL
+    overlap_cmd = f'"{sys.executable}" -c "for i in range(1, 51): print(f\'L{{i}}:\' + (\'Z\'*600 if i==1 else \'x\'*40))"'
+    p_ov = subprocess.run([sys.executable, RUN_BOUNDED, "--max-chars", "1500", "-c", overlap_cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out_ov = p_ov.stdout.decode("utf-8", errors="replace")
+    check(
+        "run_bounded.py truncates long lines & avoids HEAD/TAIL overlap",
+        p_ov.returncode == 0 and len(out_ov) <= 1500 and "[truncated]" in out_ov and out_ov.count("L2:") == 1,
+        f"len={len(out_ov)}",
+    )
 
 
 def test_serena_live_and_benchmark() -> dict:
