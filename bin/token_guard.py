@@ -16,10 +16,11 @@ Automatic behaviors (100% quality-preserving, zero vision/binary interference, f
        * Caps unbounded reads (>250 lines) to 200 lines, and caps oversized bounded spans (>250 lines) to 250 lines.
        * Byte-caps dense files (JSON/logs/minified) to ~16 KB per read (minimum 1 full line).
        * Guards giant single-line files (>20 KB on one line) once with actionable guidance (immediate retry allowed).
-       * Blocks accidental duplicate reads of unchanged exact OR strictly contained sub-slices within 15 steps
-         (allows immediate retry so no capability is ever lost).
+       * Blocks accidental duplicate reads of unchanged exact, strictly contained, or contiguous-union slices within
+         15 steps (allows immediate retry so no capability is ever lost).
    - read_board: defaults omitted `limit` to 25 (when `seqs` is also omitted) to stop 45 KB board dumps.
    - write_file / edit_file / replace_file_content / multi_replace_file_content:
+       * Immediately invalidates cached read slices for the edited file (zero stale-cache false positives).
        * Asks before editing global `~/.gemini/GEMINI.md` or `~/.gemini/config/*` mid-thread on >=80k chats
          to prevent accidental 200k+ prompt-cache invalidation.
 """
@@ -53,8 +54,10 @@ MAX_TRACKED_READS = 40
 INITIAL_TAIL_BYTES = 262_144
 MAX_TAIL_BYTES = 2_097_152
 
+STATS_KEY = "__stats__"
+
 SKIP_MEDIA_BINARY_EXTS = frozenset({
-    # Images & Vision inputs (never touch — always full-resolution passthrough)
+    # Images & Vision inputs (never touch - always full-resolution passthrough)
     ".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".tif", ".tiff",
     ".avif", ".heic", ".heif", ".psd", ".ai", ".eps", ".raw", ".cr2", ".nef", ".dng",
     # Documents, Audio, Video
@@ -104,14 +107,12 @@ def _resolve_transcript_candidates(transcript_path: str, conv_id: str = "") -> l
         log_dir = os.path.dirname(transcript_path)
         candidates.append(os.path.join(log_dir, "transcript_full.jsonl"))
         candidates.append(transcript_path)
-        # Newer Antigravity builds also rotate logs into chunks/transcript_full/*.jsonl
         for chunk_sub in ("transcript_full", "transcript"):
             chunk_glob = os.path.join(log_dir, "chunks", chunk_sub, "*.jsonl")
             chunks = sorted(glob.glob(chunk_glob), reverse=True)
             if chunks:
                 candidates.append(chunks[0])
     elif conv_id:
-        # Fallback lookup by conversationId across surfaces when transcriptPath is omitted
         for surf in SURFACE_DIRS:
             log_dir = os.path.join(GEMINI_ROOT, surf, "brain", conv_id, ".system_generated", "logs")
             if os.path.isdir(log_dir):
@@ -224,6 +225,15 @@ class _state_lock:
         self._fh = None
 
 
+def _bump_stat(state: dict, key: str, delta: int = 1) -> None:
+    stats = state.get(STATS_KEY)
+    if not isinstance(stats, dict):
+        stats = {}
+        state[STATS_KEY] = stats
+    stats[key] = int(stats.get(key) or 0) + int(delta)
+    stats["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def _load_state() -> dict:
     try:
         with open(STATE_PATH, "r", encoding="utf-8") as fh:
@@ -236,8 +246,11 @@ def _load_state() -> dict:
 def _save_state(state: dict) -> None:
     os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
     if len(state) > 200:
-        keys = list(state.keys())[-100:]
-        state = {k: state[k] for k in keys}
+        stats = state.get(STATS_KEY)
+        conv_keys = [k for k in state.keys() if k != STATS_KEY][-100:]
+        state = {k: state[k] for k in conv_keys}
+        if isinstance(stats, dict):
+            state[STATS_KEY] = stats
     tmp_path = f"{STATE_PATH}.{os.getpid()}.{time.time_ns()}.tmp"
     try:
         with open(tmp_path, "w", encoding="utf-8") as fh:
@@ -349,6 +362,7 @@ def _handle_pre_invocation(payload: dict) -> dict:
     ):
         conv_state["serena_brief_hint"] = True
         state[conv_id] = conv_state
+        _bump_stat(state, "serena_hints_emitted")
         _save_state(state)
         return {
             "injectSteps": [
@@ -387,8 +401,14 @@ def _handle_pre_invocation(payload: dict) -> dict:
 
     if crossed:
         conv_state["threshold"] = crossed
+        if crossed < MODEL_THRESHOLDS[0]:
+            _bump_stat(state, "ui_tips_emitted")
+        else:
+            _bump_stat(state, "model_warnings_emitted")
     if idle_hit:
         conv_state["last_idle_ts"] = last_ts
+        if not crossed:
+            _bump_stat(state, "idle_tips_emitted")
     state[conv_id] = conv_state
     _save_state(state)
 
@@ -493,7 +513,6 @@ def _inspect_slice(path: str, start_line: int, req_end: int | None, line_cap: in
     if actual_last_line < start_line:
         return start_line, False, actual_last_line, 0
 
-    # Determine line-based cap
     if req_end is None:
         remaining = actual_last_line - start_line + 1
         line_capped = remaining > MAX_UNBOUNDED_FILE_LINES
@@ -519,8 +538,18 @@ def _is_global_prefix_config(path: str) -> bool:
     return norm.startswith(GEMINI_CONFIG_DIR + os.sep)
 
 
+def _invalidate_file_reads(seen: dict, norm_path: str) -> bool:
+    """Drop cached read slices for a file immediately after an edit/write tool call."""
+    prefix = f"{norm_path}|"
+    sl_prefix = f"single_line:{norm_path}|"
+    to_drop = [k for k in seen.keys() if k.startswith(prefix) or k.startswith(sl_prefix)]
+    for k in to_drop:
+        seen.pop(k, None)
+    return bool(to_drop)
+
+
 def _find_covering_read(seen: dict, norm_path: str, start_line: int, eff_end: int, mtime_ns: int, step_idx: int) -> tuple[str, dict] | None:
-    """Find an exact or strictly-containing unchanged slice read recently."""
+    """Find an exact, strictly-containing, or contiguous-union unchanged slice read recently."""
     exact_key = f"{norm_path}|{start_line}|{eff_end}"
     prev = seen.get(exact_key)
     if (
@@ -531,6 +560,7 @@ def _find_covering_read(seen: dict, norm_path: str, start_line: int, eff_end: in
         return exact_key, prev
 
     prefix = f"{norm_path}|"
+    intervals: list[tuple[int, int, str, dict]] = []
     for k, entry in seen.items():
         if not k.startswith(prefix) or not isinstance(entry, dict):
             continue
@@ -547,6 +577,29 @@ def _find_covering_read(seen: dict, norm_path: str, start_line: int, eff_end: in
             continue
         if prev_s <= start_line and prev_e >= eff_end:
             return k, entry
+        if prev_e >= start_line - 1 and prev_s <= eff_end + 1:
+            intervals.append((prev_s, prev_e, k, entry))
+
+    if len(intervals) >= 2:
+        intervals.sort(key=lambda item: (item[0], -item[1]))
+        cov_s, cov_e = intervals[0][0], intervals[0][1]
+        covering_entries: list[tuple[str, dict]] = [(intervals[0][2], intervals[0][3])]
+        for s_i, e_i, k_i, ent_i in intervals[1:]:
+            if s_i <= cov_e + 1:
+                if e_i > cov_e:
+                    cov_e = e_i
+                    covering_entries.append((k_i, ent_i))
+            else:
+                if cov_s <= start_line and cov_e >= eff_end:
+                    break
+                cov_s, cov_e = s_i, e_i
+                covering_entries = [(k_i, ent_i)]
+        if cov_s <= start_line and cov_e >= eff_end:
+            any_warned = any(ent.get("warned", False) for _, ent in covering_entries)
+            anchor_k, anchor_ent = covering_entries[0]
+            if any_warned:
+                return anchor_k, {**anchor_ent, "warned": True}
+            return anchor_k, anchor_ent
     return None
 
 
@@ -560,6 +613,9 @@ def _handle_pre_tool_use(payload: dict) -> dict:
     if name == "invoke_subagent":
         prompt = str(args.get("Prompt") or "")
         if prompt and "[Token-Save Rule]" not in prompt:
+            state = _load_state()
+            _bump_stat(state, "subagents_annotated")
+            _save_state(state)
             return {
                 "decision": "allow",
                 "overwrite": {"Prompt": prompt + CONCISE_SUBAGENT_NOTE},
@@ -568,6 +624,9 @@ def _handle_pre_tool_use(payload: dict) -> dict:
 
     if name == "read_board":
         if args.get("limit") is None and args.get("seqs") is None:
+            state = _load_state()
+            _bump_stat(state, "board_capped")
+            _save_state(state)
             return {
                 "decision": "allow",
                 "overwrite": {"limit": READ_BOARD_DEFAULT_LIMIT},
@@ -576,11 +635,21 @@ def _handle_pre_tool_use(payload: dict) -> dict:
 
     if name in ("write_file", "edit_file", "replace_file_content", "multi_replace_file_content"):
         path = str(args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile") or "")
+        conv_id = str(payload.get("conversationId") or "")
+        if path and conv_id:
+            norm_path = os.path.normcase(os.path.abspath(path))
+            state = _load_state()
+            conv_state = _parse_conv_state(state.get(conv_id))
+            if _invalidate_file_reads(conv_state["seen_reads"], norm_path):
+                state[conv_id] = conv_state
+                _save_state(state)
         if _is_global_prefix_config(path):
             transcript_path = str(payload.get("transcriptPath") or "")
-            conv_id = str(payload.get("conversationId") or "")
             ctx_tokens, _, _ = _read_latest_context_tokens(transcript_path, conv_id=conv_id)
             if ctx_tokens >= PREFIX_PROTECT_TOKENS:
+                state = _load_state()
+                _bump_stat(state, "prefix_edits_guarded")
+                _save_state(state)
                 k_tok = ctx_tokens // 1000
                 return {
                     "decision": "ask",
@@ -618,7 +687,7 @@ def _handle_pre_tool_use(payload: dict) -> dict:
             return {"decision": "allow"}
 
         line_cap = UNBOUNDED_CAP_LINES if req_end is None else MAX_BOUNDED_SPAN_LINES
-        eff_end, needs_cap, _, first_line_bytes = _inspect_slice(path, start_line, req_end, line_cap, MAX_READ_BYTES)
+        eff_end, needs_cap, seen_lines, first_line_bytes = _inspect_slice(path, start_line, req_end, line_cap, MAX_READ_BYTES)
 
         conv_id = str(payload.get("conversationId") or "")
         step_idx_raw = payload.get("stepIdx")
@@ -646,6 +715,8 @@ def _handle_pre_tool_use(payload: dict) -> dict:
                     seen[sl_key] = {"mtime_ns": mtime_ns, "step": step_idx_raw, "warned": True}
                     conv_state["seen_reads"] = seen
                     state[conv_id] = conv_state
+                    _bump_stat(state, "single_line_blocked")
+                    _bump_stat(state, "bytes_saved_est", first_line_bytes)
                     _save_state(state)
                     kb = first_line_bytes / 1024.0
                     return {
@@ -658,7 +729,7 @@ def _handle_pre_tool_use(payload: dict) -> dict:
                     }
                 seen.pop(sl_key, None)
 
-            # Duplicate unchanged slice (exact or strictly contained sub-slice) detection within recent steps
+            # Duplicate unchanged slice (exact, sub-slice, or contiguous-union) detection within recent steps
             read_key = f"{norm_path}|{start_line}|{eff_end}"
             match = _find_covering_read(seen, norm_path, start_line, eff_end, mtime_ns, step_idx_raw)
             if match is not None:
@@ -668,6 +739,8 @@ def _handle_pre_tool_use(payload: dict) -> dict:
                     seen[matched_key] = prev
                     conv_state["seen_reads"] = seen
                     state[conv_id] = conv_state
+                    _bump_stat(state, "dup_reads_blocked")
+                    _bump_stat(state, "lines_saved_est", max(1, eff_end - start_line + 1))
                     _save_state(state)
                     return {
                         "decision": "deny",
@@ -688,6 +761,13 @@ def _handle_pre_tool_use(payload: dict) -> dict:
             _save_state(state)
 
         if needs_cap:
+            st = _load_state()
+            _bump_stat(st, "reads_capped")
+            intended_end = req_end if req_end is not None else max(seen_lines, eff_end)
+            saved_lines = max(0, intended_end - eff_end)
+            if saved_lines > 0:
+                _bump_stat(st, "lines_saved_est", saved_lines)
+            _save_state(st)
             overwrite = {"EndLine": eff_end}
             if start_val is None:
                 overwrite["StartLine"] = 1

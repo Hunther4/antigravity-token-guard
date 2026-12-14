@@ -229,6 +229,57 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             f"{r1.get('decision')}->{r_sub.get('decision')}->{r_retry.get('decision')}->{r_mod.get('decision')}",
         )
 
+        # Contiguous-union duplicate read detection (1..40 + 41..80 covers 20..60)
+        conv_union = "__test_union_conv__"
+        union_file = os.path.join(tmp_dir, "union.rs")
+        open(union_file, "w", encoding="utf-8").write("\n".join(f"line {i}" for i in range(1, 100)))
+        ru1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_union, "stepIdx": 1,
+            "toolCall": {"name": "read_file", "args": {"Path": union_file, "StartLine": 1, "EndLine": 40}},
+        })
+        ru2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_union, "stepIdx": 2,
+            "toolCall": {"name": "read_file", "args": {"Path": union_file, "StartLine": 41, "EndLine": 80}},
+        })
+        ru_mid, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_union, "stepIdx": 3,
+            "toolCall": {"name": "read_file", "args": {"Path": union_file, "StartLine": 20, "EndLine": 60}},
+        })
+        ru_retry, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_union, "stepIdx": 4,
+            "toolCall": {"name": "read_file", "args": {"Path": union_file, "StartLine": 20, "EndLine": 60}},
+        })
+        check(
+            "Contiguous-union duplicate guard (1..40 + 41..80 covers 20..60)",
+            ru1.get("decision") == "allow"
+            and ru2.get("decision") == "allow"
+            and ru_mid.get("decision") == "deny"
+            and ru_retry.get("decision") == "allow",
+            f"{ru1.get('decision')}->{ru2.get('decision')}->{ru_mid.get('decision')}->{ru_retry.get('decision')}",
+        )
+
+        # Edit/write immediately invalidates cached read slices even within same mtime tick
+        conv_inv = "__test_inv_conv__"
+        inv_file = os.path.join(tmp_dir, "inv.rs")
+        open(inv_file, "w", encoding="utf-8").write("\n".join(f"row {i}" for i in range(1, 70)))
+        ri1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_inv, "stepIdx": 10,
+            "toolCall": {"name": "read_file", "args": {"Path": inv_file, "StartLine": 1, "EndLine": 50}},
+        })
+        ri_edit, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_inv, "stepIdx": 11,
+            "toolCall": {"name": "edit_file", "args": {"Path": inv_file}},
+        })
+        ri2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_inv, "stepIdx": 12,
+            "toolCall": {"name": "read_file", "args": {"Path": inv_file, "StartLine": 1, "EndLine": 50}},
+        })
+        check(
+            "Edit tool invalidates seen_reads cache immediately (zero stale blocks)",
+            ri1.get("decision") == "allow" and ri_edit.get("decision") == "allow" and ri2.get("decision") == "allow",
+            f"{ri1.get('decision')}->{ri_edit.get('decision')}->{ri2.get('decision')}",
+        )
+
         spill_file = os.path.join(tmp_dir, "output.txt")
         open(spill_file, "w", encoding="utf-8").write("{" + ('"k":"val",' * 4500) + "}")
         conv_sl = "__test_sl_conv__"
@@ -453,6 +504,30 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         p = subprocess.run([sys.executable, STATUSLINE_PY], input=sl_in, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         sl_out = p.stdout.decode("utf-8", errors="replace").strip()
         check("statusline.py formats ctx + cache% + quota%", p.returncode == 0 and "ctx:100k" in sl_out and "cache:95%" in sl_out and "quota:87%" in sl_out, sl_out)
+
+    atg_py = os.path.join(BIN_DIR, "atg.py")
+    if os.path.isfile(atg_py):
+        p_ver = subprocess.run([sys.executable, atg_py, "version"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        ver_out = p_ver.stdout.decode("utf-8", errors="replace").strip()
+        check("atg version prints semver", p_ver.returncode == 0 and "v" in ver_out, ver_out)
+
+        p_doc = subprocess.run([sys.executable, atg_py, "doctor", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        doc_ok = False
+        try:
+            doc_obj = json.loads(p_doc.stdout.decode("utf-8", errors="replace"))
+            doc_ok = bool(doc_obj.get("healthy")) and int(doc_obj.get("failures", 1)) == 0
+        except Exception:
+            doc_ok = False
+        check("atg doctor --json returns healthy structured payload", p_doc.returncode == 0 and doc_ok)
+
+        p_st = subprocess.run([sys.executable, atg_py, "stats", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        st_ok = False
+        try:
+            st_obj = json.loads(p_st.stdout.decode("utf-8", errors="replace"))
+            st_ok = "est_tokens_saved" in st_obj and "reads_capped" in st_obj
+        except Exception:
+            st_ok = False
+        check("atg stats --json returns live telemetry payload", p_st.returncode == 0 and st_ok)
 
 
 def test_serena_live_and_benchmark() -> dict:

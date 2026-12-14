@@ -1,4 +1,4 @@
-"""Cross-platform installer for the Antigravity Token-Saving Pipeline (Windows, macOS, Linux).
+"""Cross-platform installer & uninstaller for the Antigravity Token-Saving Pipeline (Windows, macOS, Linux).
 
 Installs into `~/.gemini/` (or `$GEMINI_HOME`):
   - `GEMINI.md` (backs up existing file to `GEMINI.md.bak` if different)
@@ -8,6 +8,7 @@ Installs into `~/.gemini/` (or `$GEMINI_HOME`):
   - Optionally configures `antigravity-cli/settings.json` statusLine
   - Optionally tunes `~/.serena/serena_config.yml` (`--configure-serena`)
   - Optionally registers a silent background idle-compact schedule (`--schedule`)
+  - Supports `--uninstall` to cleanly remove hooks, scripts, and restore `GEMINI.md.bak`
 """
 
 import argparse
@@ -36,8 +37,9 @@ def _copy_file(src: str, dst: str, backup: bool = False) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if backup and os.path.isfile(dst):
         try:
-            if open(src, "rb").read() != open(dst, "rb").read():
-                shutil.copy2(dst, dst + ".bak")
+            with open(src, "rb") as f_src, open(dst, "rb") as f_dst:
+                if f_src.read() != f_dst.read():
+                    shutil.copy2(dst, dst + ".bak")
         except OSError:
             pass
     shutil.copy2(src, dst)
@@ -45,10 +47,12 @@ def _copy_file(src: str, dst: str, backup: bool = False) -> None:
 
 def _merge_hooks(hooks_src: str, hooks_dst: str) -> None:
     os.makedirs(os.path.dirname(hooks_dst), exist_ok=True)
-    new_hooks = json.load(open(hooks_src, "r", encoding="utf-8"))
+    with open(hooks_src, "r", encoding="utf-8") as fh:
+        new_hooks = json.load(fh)
     if os.path.isfile(hooks_dst):
         try:
-            existing = json.load(open(hooks_dst, "r", encoding="utf-8"))
+            with open(hooks_dst, "r", encoding="utf-8") as fh:
+                existing = json.load(fh)
             if not isinstance(existing, dict):
                 existing = {}
         except Exception:
@@ -68,16 +72,24 @@ def _configure_statusline(gemini_root: str) -> None:
     data = {}
     if os.path.isfile(settings_path):
         try:
-            loaded = json.load(open(settings_path, "r", encoding="utf-8"))
+            with open(settings_path, "r", encoding="utf-8") as fh:
+                loaded = json.load(fh)
             if isinstance(loaded, dict):
                 data = loaded
         except Exception:
             shutil.copy2(settings_path, settings_path + ".bak")
 
-    if os.name == "nt":
-        cmd = 'python "%USERPROFILE%\\.gemini\\antigravity-cli\\statusline.py"'
+    default_root = os.path.abspath(os.path.join(os.path.expanduser("~"), ".gemini"))
+    is_default = os.path.normcase(os.path.abspath(gemini_root)) == os.path.normcase(default_root)
+    if is_default:
+        if os.name == "nt":
+            cmd = 'python "%USERPROFILE%\\.gemini\\antigravity-cli\\statusline.py"'
+        else:
+            cmd = 'python3 "$HOME/.gemini/antigravity-cli/statusline.py"'
     else:
-        cmd = 'python3 "$HOME/.gemini/antigravity-cli/statusline.py"'
+        sl_path = os.path.join(os.path.abspath(gemini_root), "antigravity-cli", "statusline.py")
+        py_cmd = "python" if os.name == "nt" else "python3"
+        cmd = f'{py_cmd} "{sl_path}"'
 
     data["statusLine"] = {
         "type": "command",
@@ -111,13 +123,74 @@ def _install_schedule(gemini_root: str) -> None:
         print(f"  {cron_line}")
 
 
+def _uninstall(gemini_root: str) -> int:
+    print(f"Uninstalling Antigravity Token Guard from {gemini_root}...")
+    removed = 0
+
+    for script in BIN_SCRIPTS:
+        p = os.path.join(gemini_root, "bin", script)
+        if os.path.isfile(p):
+            os.remove(p)
+            removed += 1
+
+    sl_p = os.path.join(gemini_root, "antigravity-cli", "statusline.py")
+    if os.path.isfile(sl_p):
+        os.remove(sl_p)
+        removed += 1
+
+    hooks_p = os.path.join(gemini_root, "config", "hooks.json")
+    if os.path.isfile(hooks_p):
+        try:
+            with open(hooks_p, "r", encoding="utf-8") as fh:
+                existing = json.load(fh)
+            if isinstance(existing, dict) and "token-guard" in existing:
+                existing.pop("token-guard", None)
+                with open(hooks_p, "w", encoding="utf-8") as fh:
+                    json.dump(existing, fh, indent=2)
+                    fh.write("\n")
+                print("Removed token-guard entry from config/hooks.json (other hooks preserved).")
+        except Exception as exc:
+            print(f"Warning: could not update {hooks_p}: {exc}", file=sys.stderr)
+
+    settings_p = os.path.join(gemini_root, "antigravity-cli", "settings.json")
+    if os.path.isfile(settings_p):
+        try:
+            with open(settings_p, "r", encoding="utf-8") as fh:
+                sdata = json.load(fh)
+            if (
+                isinstance(sdata, dict)
+                and isinstance(sdata.get("statusLine"), dict)
+                and "statusline.py" in str(sdata["statusLine"].get("command") or "")
+            ):
+                sdata.pop("statusLine", None)
+                with open(settings_p, "w", encoding="utf-8") as fh:
+                    json.dump(sdata, fh, indent=2)
+                    fh.write("\n")
+                print("Removed Token Guard statusLine from antigravity-cli/settings.json.")
+        except Exception as exc:
+            print(f"Warning: could not update {settings_p}: {exc}", file=sys.stderr)
+
+    gem_md = os.path.join(gemini_root, "GEMINI.md")
+    gem_bak = gem_md + ".bak"
+    if os.path.isfile(gem_bak):
+        shutil.move(gem_bak, gem_md)
+        print("Restored previous GEMINI.md from GEMINI.md.bak.")
+    elif os.path.isfile(gem_md):
+        os.remove(gem_md)
+        removed += 1
+
+    print(f"Uninstall complete ({removed} file(s) removed).")
+    return 0
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Install the Antigravity Token-Saving Pipeline")
+    parser = argparse.ArgumentParser(description="Install or uninstall the Antigravity Token-Saving Pipeline")
     parser.add_argument(
         "--target",
         default=os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini"),
         help="Target .gemini directory (default: ~/.gemini or $GEMINI_HOME)",
     )
+    parser.add_argument("--uninstall", action="store_true", help="Cleanly remove Token Guard from --target")
     parser.add_argument("--no-statusline", action="store_true", help="Skip updating antigravity-cli/settings.json")
     parser.add_argument("--configure-serena", action="store_true", help="Also tune ~/.serena/serena_config.yml")
     parser.add_argument("--schedule", action="store_true", help="Register silent 15-minute idle compaction schedule")
@@ -125,6 +198,9 @@ def main() -> int:
     args = parser.parse_args()
 
     target = os.path.abspath(os.path.expanduser(args.target))
+    if args.uninstall:
+        return _uninstall(target)
+
     print(f"Installing Antigravity Token Guard into {target} ({platform.system()})...")
 
     _copy_file(os.path.join(REPO_ROOT, "GEMINI.md"), os.path.join(target, "GEMINI.md"), backup=True)
