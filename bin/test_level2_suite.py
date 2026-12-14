@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from datetime import datetime, timedelta, timezone
 import glob
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,8 @@ GEMINI_ROOT = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("
 CONFIG_DIR = os.path.join(GEMINI_ROOT, "config")
 BIN_DIR = os.path.join(GEMINI_ROOT, "bin")
 STATE_PATH = os.environ.get("TOKEN_GUARD_STATE") or os.path.join(GEMINI_ROOT, "cache", "token_guard_state.json")
+CACHE_DIR = os.path.dirname(os.path.abspath(STATE_PATH))
+STATS_PATH = os.environ.get("TOKEN_GUARD_STATS") or os.path.join(CACHE_DIR, "token_guard_stats.json")
 TOKEN_GUARD = os.path.join(BIN_DIR, "token_guard.py")
 OUTLINE_PY = os.path.join(BIN_DIR, "outline.py")
 RUN_BOUNDED = os.path.join(BIN_DIR, "run_bounded.py")
@@ -77,22 +80,31 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         print(f"  [FAIL] {name}" + (f" ({detail})" if detail else ""))
 
 
-def run_hook(payload_obj) -> tuple[dict, float, int]:
+def run_hook(payload_obj, env_extra: dict | None = None) -> tuple[dict, float, int]:
     t0 = time.perf_counter()
     inp = payload_obj if isinstance(payload_obj, str) else json.dumps(payload_obj)
     cwd = CONFIG_DIR if os.path.isdir(CONFIG_DIR) else BIN_DIR
     script = os.path.relpath(TOKEN_GUARD, cwd)
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
     proc = subprocess.run(
         [sys.executable, script],
         cwd=cwd,
         input=inp.encode("utf-8"),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=env,
         timeout=10,
     )
     dt_ms = (time.perf_counter() - t0) * 1000.0
     out = proc.stdout.decode("utf-8", errors="replace").strip()
     return (json.loads(out) if out else {}), dt_ms, proc.returncode
+
+
+def _conv_state_file(conv_id: str) -> str:
+    digest = hashlib.sha256(conv_id.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(CACHE_DIR, f"conv_{digest}.json")
 
 
 def _build_synthetic_rust(path: str, total_lines: int = 6000) -> None:
@@ -133,6 +145,25 @@ def _build_synthetic_json(path: str) -> None:
 def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
     print("\n=== 1. REGRESSION TESTS: token_guard.py ===")
     orig_state = open(STATE_PATH, "rb").read() if os.path.isfile(STATE_PATH) else None
+    orig_stats = open(STATS_PATH, "rb").read() if os.path.isfile(STATS_PATH) else None
+    test_conv_ids = [
+        "__default__",
+        "__test_dup_conv__",
+        "__test_union_conv__",
+        "__test_inv_conv__",
+        "__test_sl_conv__",
+        "__test_sl2_conv__",
+        "__test_noise_conv__",
+        "__test_pi_conv__",
+        "__test_chunk_conv__",
+        "__test_idle_conv__",
+        "__test_brief_conv__",
+        "__test_normal_conv__",
+        "__stress_0__",
+        "__stress_1__",
+        "__stress_2__",
+        "__stress_3__",
+    ]
     metrics: dict = {}
     big_rs = os.path.join(tmp_dir, "big_module.rs")
     big_json = os.path.join(tmp_dir, "telemetry_dump.json")
@@ -301,6 +332,74 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             f"{rs1.get('decision')}->{rs2.get('decision')}->{rs3.get('decision')}",
         )
 
+        # Giant line on line 2 (not just line 1) must still trigger single-line guard + retry allow
+        spill_l2_file = os.path.join(tmp_dir, "line2_spill.txt")
+        with open(spill_l2_file, "w", encoding="utf-8") as fh:
+            fh.write("header line 1\n")
+            fh.write("{" + ('"k":"val",' * 4500) + "}\n")
+        conv_sl2 = "__test_sl2_conv__"
+        rl2_1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_sl2, "stepIdx": 30,
+            "toolCall": {"name": "read_file", "args": {"Path": spill_l2_file, "StartLine": 1, "EndLine": 200}},
+        })
+        rl2_2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_sl2, "stepIdx": 31,
+            "toolCall": {"name": "read_file", "args": {"Path": spill_l2_file, "StartLine": 1, "EndLine": 200}},
+        })
+        check(
+            "Single-line guard catches giant line on line 2: deny once -> retry allow",
+            rl2_1.get("decision") == "deny"
+            and "line 2" in rl2_1.get("reason", "").lower()
+            and rl2_2.get("decision") == "allow",
+            f"{rl2_1.get('decision')}->{rl2_2.get('decision')}",
+        )
+
+        # High-noise lockfile guard (package-lock.json): deny once -> immediate retry allow
+        lock_file = os.path.join(tmp_dir, "package-lock.json")
+        with open(lock_file, "w", encoding="utf-8") as fh:
+            fh.write('{\n  "name": "demo",\n  "lockfileVersion": 3\n}\n')
+        conv_noise = "__test_noise_conv__"
+        rn1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_noise, "stepIdx": 40,
+            "toolCall": {"name": "read_file", "args": {"Path": lock_file}},
+        })
+        rn2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_noise, "stepIdx": 41,
+            "toolCall": {"name": "read_file", "args": {"Path": lock_file}},
+        })
+        check(
+            "High-noise lockfile guard (package-lock.json): deny once -> retry allow",
+            rn1.get("decision") == "deny"
+            and "outline.py" in rn1.get("reason", "")
+            and rn2.get("decision") == "allow",
+            f"{rn1.get('decision')}->{rn2.get('decision')}",
+        )
+
+        # ATG_* environment variable fallback compatibility
+        r_atg_env, _, _ = run_hook(
+            {"hookEventName": "PreToolUse", "toolCall": {"name": "read_board", "args": {"since": 10}}},
+            env_extra={"ATG_BOARD_DEFAULT_LIMIT": "12"},
+        )
+        atg_py_path = os.path.join(BIN_DIR, "atg.py")
+        cfg_env = os.environ.copy()
+        cfg_env["ATG_UNBOUNDED_MAX_LINES"] = "120"
+        p_atg_cfg = subprocess.run(
+            [sys.executable, atg_py_path, "config", "--json"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=cfg_env, timeout=10,
+        )
+        atg_cfg_ok = False
+        try:
+            atg_cfg_obj = json.loads(p_atg_cfg.stdout.decode("utf-8", errors="replace"))
+            u_cap = atg_cfg_obj.get("thresholds", {}).get("TOKEN_GUARD_UNBOUNDED_CAP_LINES", {})
+            atg_cfg_ok = u_cap.get("value") == 120 and u_cap.get("overridden") is True and u_cap.get("active_env") == "ATG_UNBOUNDED_MAX_LINES"
+        except Exception:
+            atg_cfg_ok = False
+        check(
+            "ATG_* env var fallback works in token_guard.py & atg config",
+            r_atg_env.get("overwrite") == {"limit": 12} and atg_cfg_ok,
+            f"board={r_atg_env.get('overwrite')}, cfg={atg_cfg_ok}",
+        )
+
         r1, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "toolCall": {"name": "invoke_subagent", "args": {"Prompt": "Audit src", "Model": "inherit"}},
@@ -394,10 +493,11 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
         )
 
         print("\n=== 2. CONCURRENCY & LATENCY STRESS TEST (8 parallel hooks, 4 workers) ===")
+        stress_convs = [f"__stress_{i % 4}__" for i in range(8)]
         def worker(i: int):
             return run_hook({
                 "hookEventName": "PreToolUse",
-                "conversationId": f"__stress_{i % 2}__",
+                "conversationId": stress_convs[i],
                 "stepIdx": 100 + i,
                 "toolCall": {"name": "read_file", "args": {"Path": big_rs, "StartLine": 1 + i * 300, "EndLine": 600 + i * 300}},
             })
@@ -405,11 +505,25 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             results = list(ex.map(worker, range(8)))
         latencies = [dt for _, dt, _ in results]
         all_ok = all(rc == 0 and res.get("decision") == "allow" and "overwrite" in res for res, _, rc in results)
+        conv_files_ok = True
+        for cid in sorted(set(stress_convs)):
+            cf = _conv_state_file(cid)
+            if not os.path.isfile(cf):
+                conv_files_ok = False
+                break
+            try:
+                cdata = json.load(open(cf, "r", encoding="utf-8"))
+                if not isinstance(cdata, dict) or len(cdata.get("seen_reads", {})) < 2:
+                    conv_files_ok = False
+                    break
+            except Exception:
+                conv_files_ok = False
+                break
         metrics["hook_median_ms"] = round(statistics.median(latencies), 1)
         metrics["hook_max_ms"] = round(max(latencies), 1)
         check(
-            "8 parallel hook invocations succeeded with 0 lock errors",
-            all_ok,
+            "8 parallel hook invocations succeeded with isolated per-conv state & 0 lock errors",
+            all_ok and conv_files_ok,
             f"median={metrics['hook_median_ms']}ms, max={metrics['hook_max_ms']}ms",
         )
     finally:
@@ -417,6 +531,18 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             open(STATE_PATH, "wb").write(orig_state)
         elif os.path.isfile(STATE_PATH):
             os.remove(STATE_PATH)
+        if orig_stats is not None:
+            open(STATS_PATH, "wb").write(orig_stats)
+        elif os.path.isfile(STATS_PATH):
+            os.remove(STATS_PATH)
+        for cid in test_conv_ids:
+            cf = _conv_state_file(cid)
+            for p in (cf, cf + ".lock"):
+                if os.path.isfile(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
 
     return big_rs, big_json, metrics
 
