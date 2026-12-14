@@ -8,9 +8,9 @@ Provides a single entry point for every layer of the pipeline:
   - atg report      : Cross-surface (App/IDE/CLI/ACP) daily token, cache-hit, and top-tool audit (--json/--csv)
   - atg outline     : Fast [Lstart-Lend] AST/structure outliner for code, shell, SQL, JSON, YAML, TOML, diffs, logs
   - atg run         : Lossless bounded command runner with ANSI-safe spill-to-file + error extraction
-  - atg compact     : Silent background idle conversation compactor (supports --dry-run)
-  - atg serena      : Tune ~/.serena/serena_config.yml for zero-overhead Level 2 LSP operation
-  - atg statusline  : Live context window + cache-hit + quota statusline (stdin JSON)
+  - atg compact     : Silent background idle conversation compactor (--dry-run, --status [--json])
+  - atg serena      : Tune ~/.serena/serena_config.yml for Level 2 LSP operation (--dry-run, --check)
+  - atg statusline  : Live context window + cache-hit + quota statusline (stdin JSON, --compact)
   - atg guard       : Deterministic PreInvocation / PreToolUse hook entrypoint (stdin JSON)
   - atg version     : Print Antigravity Token Guard version
 """
@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 
-ATG_VERSION = "1.1.0"
+ATG_VERSION = "1.2.0"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -270,9 +270,9 @@ def _print_help() -> None:
         "  report        Cross-surface daily token, cache-hit, cold-miss, and top-tool audit (--json, --csv)\n"
         "  outline       Fast [Lstart-Lend] symbol/structure outliner for large files (multi-file)\n"
         "  run           Lossless bounded command runner with ANSI-safe spill-to-file & error extraction\n"
-        "  compact       Silent idle conversation compactor (supports --dry-run)\n"
-        "  serena        Tune ~/.serena/serena_config.yml for Level 2 operation\n"
-        "  statusline    Antigravity CLI live statusLine formatter (reads JSON from stdin)\n"
+        "  compact       Silent idle conversation compactor (--dry-run, --status [--json])\n"
+        "  serena        Tune ~/.serena/serena_config.yml for Level 2 operation (--dry-run, --check)\n"
+        "  statusline    Antigravity CLI live statusLine formatter (stdin JSON, --compact)\n"
         "  guard         PreInvocation / PreToolUse hook entrypoint (reads JSON from stdin)\n"
         "  version       Print version information\n"
     )

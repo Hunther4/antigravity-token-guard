@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: ${{ matrix.os }} / Python ${{ matrix.python-version }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        python-version: ["3.10", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Isolated install, doctor, test suite & uninstall verification
+        shell: python
+        run: |
+          import json, os, shutil, subprocess, sys, tempfile
+
+          tmp = tempfile.mkdtemp(prefix="atg_ci_")
+          try:
+              # Seed existing GEMINI.md and custom user hook to verify non-destructive merge + uninstall
+              with open(os.path.join(tmp, "GEMINI.md"), "w", encoding="utf-8") as fh:
+                  fh.write("# custom user rules\n")
+              os.makedirs(os.path.join(tmp, "config"), exist_ok=True)
+              with open(os.path.join(tmp, "config", "hooks.json"), "w", encoding="utf-8") as fh:
+                  json.dump({"user-hook": {"PreInvocation": []}}, fh)
+
+              # Install + run built-in doctor & test suite
+              subprocess.run([sys.executable, "install.py", "--target", tmp], check=True)
+
+              env = os.environ.copy()
+              env["GEMINI_HOME"] = tmp
+              atg = os.path.join(tmp, "bin", "atg.py")
+
+              # Verify structured CLI commands
+              doc = json.loads(subprocess.check_output([sys.executable, atg, "doctor", "--json"], env=env))
+              assert doc["healthy"] and doc["failures"] == 0, doc
+              cfg = json.loads(subprocess.check_output([sys.executable, atg, "config", "--json"], env=env))
+              assert "thresholds" in cfg, cfg
+              st = json.loads(subprocess.check_output([sys.executable, atg, "stats", "--json"], env=env))
+              assert "est_tokens_saved" in st, st
+
+              # Verify clean uninstall & restoration
+              subprocess.run([sys.executable, "install.py", "--target", tmp, "--uninstall"], check=True)
+              with open(os.path.join(tmp, "config", "hooks.json"), "r", encoding="utf-8") as fh:
+                  hooks = json.load(fh)
+              assert "token-guard" not in hooks and "user-hook" in hooks, hooks
+              with open(os.path.join(tmp, "GEMINI.md"), "r", encoding="utf-8") as fh:
+                  assert fh.read().strip() == "# custom user rules"
+              assert not os.path.isfile(os.path.join(tmp, "bin", "token_guard.py"))
+          finally:
+              shutil.rmtree(tmp, ignore_errors=True)

@@ -580,6 +580,52 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         csv_lines = p_csv.stdout.decode("utf-8", errors="replace").splitlines()
         check("token_report.py --csv emits valid CSV header", p_csv.returncode == 0 and bool(csv_lines) and csv_lines[0].startswith("day,surface,convs,steps,"))
 
+    # statusline.py flat shorthand + --compact HUD mode
+    if os.path.isfile(STATUSLINE_PY):
+        sl_short = json.dumps({"context_tokens": 180000, "cache_hit_pct": 92, "quota_pct": 80}).encode("utf-8")
+        p_slc = subprocess.run([sys.executable, STATUSLINE_PY, "--compact"], input=sl_short, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        slc_out = p_slc.stdout.decode("utf-8", errors="replace").strip()
+        check(
+            "statusline.py shorthand + --compact HUD format",
+            p_slc.returncode == 0 and slc_out == "180k c92% [/compact?] q80%",
+            slc_out,
+        )
+
+    # idle_compact.py --status --json
+    ic_py = os.path.join(BIN_DIR, "idle_compact.py")
+    if os.path.isfile(ic_py):
+        p_ic = subprocess.run([sys.executable, ic_py, "--status", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        ic_ok = False
+        try:
+            ic_obj = json.loads(p_ic.stdout.decode("utf-8", errors="replace"))
+            ic_ok = isinstance(ic_obj.get("backups"), dict) and "agy_detected" in ic_obj and "recent_logs" in ic_obj
+        except Exception:
+            ic_ok = False
+        check("idle_compact.py --status --json returns backup & log telemetry", p_ic.returncode == 0 and ic_ok)
+
+    # configure_serena.py --check drift detection & tuning idempotency
+    cs_py = os.path.join(BIN_DIR, "configure_serena.py")
+    if os.path.isfile(cs_py):
+        serena_tmp = os.path.join(tmp_dir, "serena_config.yml")
+        open(serena_tmp, "w", encoding="utf-8").write(
+            "web_dashboard: true\n"
+            "web_dashboard_open_on_launch: true\n"
+            "log_level: 20\n"
+            "default_max_tool_answer_chars: 150000\n"
+            "ignored_paths: []\n"
+            "default_modes:\n- interactive\n"
+            "excluded_apis: []\n"
+            "trusted_project_path_patterns: []\n"
+        )
+        p_chk1 = subprocess.run([sys.executable, cs_py, "--config", serena_tmp, "--check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p_tune = subprocess.run([sys.executable, cs_py, "--config", serena_tmp], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p_chk2 = subprocess.run([sys.executable, cs_py, "--config", serena_tmp, "--check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        check(
+            "configure_serena.py --check detects drift (rc=1) -> tune -> clean (rc=0)",
+            p_chk1.returncode == 1 and p_tune.returncode == 0 and p_chk2.returncode == 0,
+            f"rc={p_chk1.returncode}->{p_tune.returncode}->{p_chk2.returncode}",
+        )
+
 
 def test_serena_live_and_benchmark() -> dict:
     avail_mb = free_ram_mb()

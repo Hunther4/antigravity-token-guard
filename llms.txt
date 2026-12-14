@@ -1,6 +1,6 @@
 # Antigravity Token Guard
 
-> Unified, zero-quality-loss 5-layer token-saving and prompt-cache pipeline for Google Antigravity (App, CLI, IDE, and ACP). Cuts total input tokens by 4.15x (-75.9%) and uncached token burn by 3.75x (-73.4%) while keeping Vision/images/screenshots 100% full-resolution untouched and passing 47/47 automated tests with 0 issues.
+> Unified, zero-quality-loss 5-layer token-saving and prompt-cache pipeline for Google Antigravity (App, CLI, IDE, and ACP). Cuts total input tokens by 4.15x (-75.9%) and uncached token burn by 3.75x (-73.4%) while keeping Vision/images/screenshots 100% full-resolution untouched and passing 50/50 automated tests with 0 issues.
 
 ## Key Links
 - [README](README.md): Architecture, real measured benchmarks (100 sessions / 4,308 steps), installation, CLI reference, configuration, and FAQ.
@@ -11,11 +11,12 @@
 - [AST & Schema Outliner](bin/outline.py): Zero-dependency `[Lstart-Lend]` outliner for Python, Rust, TS/JS, Go, C/C++, C#, Java, Kotlin, Shell/PowerShell, SQL, JSON, JSONL, YAML, TOML, Markdown, unified diffs, and logs, with multi-file & `--json` support (15.7x-725.8x smaller than raw reads).
 - [Bounded Runner](bin/run_bounded.py): Lossless bounded command runner with ANSI-safe error extraction, `[xN repeated]` spam collapsing, middle-error hunk preservation, temp spill logs, and exact exit-code propagation.
 - [Telemetry Auditor](bin/token_report.py): Daily & `--by-tool` (`--top N`) token/cache/cold-miss auditor across App, CLI, IDE, and ACP surfaces (including rotated `chunks/transcript_full/*.jsonl`), with `--json` and `--csv` export.
-- [Idle Compactor](bin/idle_compact.py): Silent background `agy conversations compact` wrapper with automatic 7-day stale backup pruning.
-- [CLI Statusline](bin/statusline.py): Live context, prompt-cache hit %, `/compact` nudge, and quota HUD.
-- [Serena Configurator](bin/configure_serena.py): Portable Serena LSP REPL-only configurator (`2` tools instead of `~25`).
+- [Idle Compactor](bin/idle_compact.py): Silent background `agy conversations compact` wrapper with `--status [--json]` inspection and automatic 7-day stale backup pruning.
+- [CLI Statusline](bin/statusline.py): Live context, prompt-cache hit %, `/compact` nudge, and quota HUD (nested + flat shorthand JSON, `--compact` mode).
+- [Serena Configurator](bin/configure_serena.py): Portable Serena LSP REPL-only configurator (`2` tools instead of `~25`) with `--check` drift detection.
 - [Cross-Platform Installer](install.py): Non-destructive installer & `--uninstall` cleaner for Windows (`install.ps1`), macOS, and Linux (`install.sh`).
-- [Test & Benchmark Suite](bin/test_level2_suite.py): Self-contained 47-check regression, 8-way concurrency stress, live Serena MCP probe, and transcript replay suite.
+- [Test & Benchmark Suite](bin/test_level2_suite.py): Self-contained 50-check regression, 8-way concurrency stress, live Serena MCP probe, and transcript replay suite.
+- [Cross-Platform CI](.github/workflows/ci.yml): GitHub Actions matrix testing isolated install, doctor, config, stats, full suite, and clean uninstall on Ubuntu, macOS, and Windows.
 
 ## Measured Results (Production Replay & Benchmarks)
 - Total input tokens: 886.4M -> 213.6M (4.15x reduction, -75.9%) across 100 sessions / 4,308 steps.

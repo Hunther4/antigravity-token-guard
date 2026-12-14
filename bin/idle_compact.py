@@ -1,12 +1,14 @@
 """Background idle conversation compactor using native `agy conversations compact`.
 
 Runs silently without popping up console windows, keeps native `--undo` backups intact,
-and logs activity to `~/.gemini/logs/idle_compact.log`.
+prunes stale precompact backups older than N days, and logs activity to `~/.gemini/logs/idle_compact.log`.
+Supports `--status` (with optional `--json`) to inspect backup footprint and recent log entries without compacting.
 Cross-platform: resolves `agy` / `agy.exe` from `~/.gemini/bin` or PATH.
 """
 
 import argparse
 from datetime import datetime, timezone
+import json
 import os
 import shutil
 import subprocess
@@ -15,6 +17,7 @@ import sys
 GEMINI_ROOT = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
 LOG_PATH = os.path.join(GEMINI_ROOT, "logs", "idle_compact.log")
 MAX_LOG_BYTES = 200_000
+SURFACES = ("antigravity", "antigravity-cli", "antigravity-ide", "antigravity-acp")
 
 
 def _find_agy_binary() -> str | None:
@@ -44,6 +47,38 @@ def _append_log(msg: str) -> None:
         fh.write(f"[{ts}] {msg}\n")
 
 
+def _inspect_backups(max_age_days: int = 7) -> dict:
+    cutoff = datetime.now(timezone.utc).timestamp() - (max(0, max_age_days) * 86400)
+    total_files = 0
+    total_bytes = 0
+    stale_files = 0
+    stale_bytes = 0
+    for surf in SURFACES:
+        backup_dir = os.path.join(GEMINI_ROOT, surf, "conversations_precompact")
+        if not os.path.isdir(backup_dir):
+            continue
+        try:
+            for name in os.listdir(backup_dir):
+                path = os.path.join(backup_dir, name)
+                if not os.path.isfile(path):
+                    continue
+                st = os.stat(path)
+                total_files += 1
+                total_bytes += st.st_size
+                if max_age_days > 0 and st.st_mtime < cutoff:
+                    stale_files += 1
+                    stale_bytes += st.st_size
+        except OSError:
+            continue
+    return {
+        "total_files": total_files,
+        "total_mb": round(total_bytes / (1024 * 1024), 2),
+        "stale_files": stale_files,
+        "stale_mb": round(stale_bytes / (1024 * 1024), 2),
+        "prune_threshold_days": max_age_days,
+    }
+
+
 def _prune_stale_backups(max_age_days: int, dry_run: bool = False) -> tuple[int, int]:
     """Remove conversations_precompact backups older than max_age_days so re-compaction isn't blocked."""
     if max_age_days <= 0:
@@ -51,7 +86,7 @@ def _prune_stale_backups(max_age_days: int, dry_run: bool = False) -> tuple[int,
     cutoff = datetime.now(timezone.utc).timestamp() - (max_age_days * 86400)
     removed_files = 0
     reclaimed_bytes = 0
-    for surf in ("antigravity", "antigravity-cli", "antigravity-ide", "antigravity-acp"):
+    for surf in SURFACES:
         backup_dir = os.path.join(GEMINI_ROOT, surf, "conversations_precompact")
         if not os.path.isdir(backup_dir):
             continue
@@ -71,9 +106,22 @@ def _prune_stale_backups(max_age_days: int, dry_run: bool = False) -> tuple[int,
     return removed_files, reclaimed_bytes
 
 
+def _recent_log_lines(limit: int = 5) -> list[str]:
+    if not os.path.isfile(LOG_PATH):
+        return []
+    try:
+        with open(LOG_PATH, "r", encoding="utf-8", errors="replace") as fh:
+            lines = [ln.strip() for ln in fh if ln.strip()]
+        return lines[-limit:]
+    except OSError:
+        return []
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Silent background Antigravity conversation compactor")
     parser.add_argument("--dry-run", action="store_true", help="Preview conversations eligible for compaction")
+    parser.add_argument("--status", action="store_true", help="Show backup footprint and recent compaction log without running")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (with --status)")
     parser.add_argument("--timeout", type=int, default=300, help="Subprocess timeout in seconds (default: 300)")
     parser.add_argument(
         "--prune-backups-days",
@@ -84,6 +132,29 @@ def main() -> int:
     args = parser.parse_args()
 
     agy_bin = _find_agy_binary()
+    if args.status:
+        info = {
+            "agy_detected": bool(agy_bin),
+            "backups": _inspect_backups(args.prune_backups_days),
+            "log_exists": os.path.isfile(LOG_PATH),
+            "recent_logs": _recent_log_lines(5),
+        }
+        if args.as_json:
+            print(json.dumps(info, indent=2))
+            return 0
+        b = info["backups"]
+        print("=== Antigravity Idle Compactor Status ===")
+        print(f"  agy CLI detected   : {'yes' if info['agy_detected'] else 'no'}")
+        print(f"  Precompact backups : {b['total_files']} file(s) ({b['total_mb']:.2f} MB)")
+        print(f"  Stale (>{b['prune_threshold_days']}d)       : {b['stale_files']} file(s) ({b['stale_mb']:.2f} MB)")
+        if info["recent_logs"]:
+            print("  Recent log entries :")
+            for ln in info["recent_logs"]:
+                print(f"    {ln}")
+        else:
+            print("  Recent log entries : (none)")
+        return 0
+
     if not agy_bin:
         msg = f"ERROR: agy binary not found in {os.path.join(GEMINI_ROOT, 'bin')} or PATH"
         _append_log(msg)

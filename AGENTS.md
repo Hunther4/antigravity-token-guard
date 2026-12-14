@@ -20,13 +20,14 @@ Prefer routing operations through the unified CLI:
 - `python bin/atg.py doctor [--json]` - Verify installation health (15 core checks).
 - `python bin/atg.py stats [--json] [--reset]` - Inspect live hook telemetry and estimated tokens saved.
 - `python bin/atg.py config [--json]` - Show effective thresholds, paths, and active environment overrides.
-- `python bin/atg.py test` - Run the full 47-check regression, 8-way concurrency stress, live Serena LSP probe, and real transcript replay suite.
+- `python bin/atg.py test` - Run the full 50-check regression, 8-way concurrency stress, live Serena LSP probe, and real transcript replay suite.
 - `python bin/atg.py report [days] [--by-tool] [--top N] [--surface App|CLI|IDE|ACP] [--json|--csv]` - Audit daily token usage, cache hit rate, cold misses, and top tool payloads.
 - `python bin/atg.py outline <file...> [--filter <substr>] [--max <N>] [--json]` - Emit compact `[Lstart-Lend]` maps for Python, Rust, TS/JS, Go, C/C++, C#, Java, Kotlin, Shell/PowerShell, SQL, JSON, JSONL, YAML, TOML, Markdown, unified diffs, and logs.
 - `python bin/atg.py run [--head N] [--tail N] [--timeout S] [--no-ansi-strip] -- <cmd...>` - Execute noisy build/test commands with ANSI-safe spam collapsing, middle-error preservation, spill logs, and exact exit-code propagation.
-- `python bin/atg.py compact [--dry-run] [--timeout 300] [--prune-backups-days 7]` - Silent background compaction via `agy conversations compact`.
-- `python bin/atg.py serena [--trust "<glob>"] [--dry-run]` - Configure `~/.serena/serena_config.yml` for REPL-only mode.
-- `python bin/atg.py version` - Print current semver (`v1.1.0`).
+- `python bin/atg.py compact [--dry-run] [--status [--json]] [--timeout 300] [--prune-backups-days 7]` - Silent background compaction & backup telemetry via `agy conversations compact`.
+- `python bin/atg.py serena [--trust "<glob>"] [--dry-run] [--check]` - Configure or drift-check `~/.serena/serena_config.yml` for REPL-only mode.
+- `python bin/atg.py statusline [--compact]` - Live CLI statusline formatter (supports native nested JSON & flat shorthand keys).
+- `python bin/atg.py version` - Print current semver (`v1.2.0`).
 
 ## Component Map
 
@@ -39,7 +40,8 @@ Prefer routing operations through the unified CLI:
 | `bin/idle_compact.py` | Silent background compactor + stale `conversations_precompact` backup pruner. |
 | `bin/statusline.py` | Live CLI statusline formatter (`ctx`, `cache%`, `/compact` nudges, `quota%`). |
 | `bin/configure_serena.py` | Portable Serena MCP configurator (`repl_only_mode: true`, headless dashboard off). |
-| `bin/test_level2_suite.py` | Self-contained synthetic + live verification suite (47 checks). |
+| `bin/test_level2_suite.py` | Self-contained synthetic + live verification suite (50 checks). |
+| `.github/workflows/ci.yml` | Cross-platform GitHub Actions CI matrix (Ubuntu, macOS, Windows x Python 3.10/3.12). |
 | `config/hooks.json` | Portable hook registration for `PreInvocation` and `PreToolUse`. |
 | `GEMINI.md` | Global Antigravity system ruleset. |
 | `install.py` / `install.ps1` / `install.sh` | Non-destructive cross-platform installer & `--uninstall` cleaner with automatic `.bak` backups and `hooks.json` merge. |

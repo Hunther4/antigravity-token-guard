@@ -3,11 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zackruce/antigravity-token-guard/releases/latest"><img src="https://img.shields.io/badge/Release-v1.1.0-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.1.0"></a>
+  <a href="https://github.com/zackruce/antigravity-token-guard/releases/latest"><img src="https://img.shields.io/badge/Release-v1.2.0-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.2.0"></a>
   <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Total_Tokens-4.15x_Less_(-75.9%25)-0ea5e9?style=for-the-badge" alt="4.15x Total Token Reduction"></a>
   <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Uncached_Burn-3.75x_Less_(-73.4%25)-6366f1?style=for-the-badge" alt="3.75x Uncached Burn Reduction"></a>
   <a href="#zero-quality-loss--zero-issues-guarantee"><img src="https://img.shields.io/badge/Quality_Loss-0%25_(Full--Res_Vision)-10b981?style=for-the-badge" alt="Zero Quality Loss"></a>
-  <a href="#verification--test-suite"><img src="https://img.shields.io/badge/Test_Suite-47%2F47_Passed_(0_Issues)-22c55e?style=for-the-badge" alt="47/47 Tests Passed"></a>
+  <a href="#verification--test-suite"><img src="https://img.shields.io/badge/Test_Suite-50%2F50_Passed_(0_Issues)-22c55e?style=for-the-badge" alt="50/50 Tests Passed"></a>
   <a href="AGENTS.md"><img src="https://img.shields.io/badge/AI_Ready-AGENTS.md_%7C_llms.txt-a855f7?style=for-the-badge" alt="AI Ready"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B_(stdlib_only)-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+">
@@ -142,10 +142,10 @@ Why does Antigravity Token Guard save **73%–76% of tokens** without degrading 
 
 ## Download & Releases
 
-Download a standalone release archive directly from **[GitHub Releases (v1.1.0)](https://github.com/zackruce/antigravity-token-guard/releases/latest)** (Python 3.10+ stdlib only, zero `pip install` needed):
+Download a standalone release archive directly from **[GitHub Releases (v1.2.0)](https://github.com/zackruce/antigravity-token-guard/releases/latest)** (Python 3.10+ stdlib only, zero `pip install` needed):
 
-- **[`antigravity-token-guard-v1.1.0.zip`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.1.0/antigravity-token-guard-v1.1.0.zip)** (Windows / cross-platform)
-- **[`antigravity-token-guard-v1.1.0.tar.gz`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.1.0/antigravity-token-guard-v1.1.0.tar.gz)** (macOS / Linux)
+- **[`antigravity-token-guard-v1.2.0.zip`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.2.0/antigravity-token-guard-v1.2.0.zip)** (Windows / cross-platform)
+- **[`antigravity-token-guard-v1.2.0.tar.gz`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.2.0/antigravity-token-guard-v1.2.0.tar.gz)** (macOS / Linux)
 
 > **Prefer automated setup?** Give `https://github.com/zackruce/antigravity-token-guard` to your local AI and ask it to clone and set it up on your PC (it will follow [`AGENTS.md`](AGENTS.md)).
 
@@ -205,13 +205,13 @@ python ~/.gemini/bin/atg.py <command> [options]
 | `doctor` | Check Python, files, `hooks.json`, `agy`, Serena, and fail-open smoke test (`--json`) | `python ~/.gemini/bin/atg.py doctor --json` |
 | `stats` | Live hook telemetry (reads capped, duplicates caught, estimated tokens saved) | `python ~/.gemini/bin/atg.py stats` |
 | `config` | Effective thresholds, paths, and active env overrides (`--json`) | `python ~/.gemini/bin/atg.py config` |
-| `test` | Run the full 47-check regression, stress, Serena LSP & replay benchmark suite | `python ~/.gemini/bin/atg.py test` |
+| `test` | Run the full 50-check regression, stress, Serena LSP & replay benchmark suite | `python ~/.gemini/bin/atg.py test` |
 | `report` | Daily token & prompt-cache audit across App, CLI, IDE & ACP (`--json`, `--csv`, `--top N`) | `python ~/.gemini/bin/atg.py report 30 --by-tool` |
 | `outline` | Fast multi-file AST/schema/Shell/SQL/diff/log symbol map with `[Lstart-Lend]` line numbers | `python ~/.gemini/bin/atg.py outline src/app.rs --filter auth` |
 | `run` | Bounded command runner with ANSI-safe error scan, spam collapse & spill log | `python ~/.gemini/bin/atg.py run -- pytest -q` |
-| `compact` | Silent idle conversation compactor + stale backup pruner | `python ~/.gemini/bin/atg.py compact --dry-run` |
-| `serena` | Configure `~/.serena/serena_config.yml` for REPL-only mode | `python ~/.gemini/bin/atg.py serena --dry-run` |
-| `statusline` | Render the compact CLI statusline from stdin JSON | `echo '{"context_tokens":100000}' \| python ~/.gemini/bin/atg.py statusline` |
+| `compact` | Silent idle conversation compactor + stale backup pruner (`--status [--json]`) | `python ~/.gemini/bin/atg.py compact --status` |
+| `serena` | Configure `~/.serena/serena_config.yml` for REPL-only mode (`--dry-run`, `--check`) | `python ~/.gemini/bin/atg.py serena --check` |
+| `statusline` | Render the live CLI statusline from stdin JSON (`--compact`) | `echo '{"context_tokens":100000}' \| python ~/.gemini/bin/atg.py statusline --compact` |
 
 ---
 
@@ -252,7 +252,7 @@ To enable 2-tool batched LSP queries (`initial_instructions` + `serena_repl`):
 ## Verification & Test Suite
 
 <details>
-<summary><strong>Expand 38-Check Self-Contained Regression, Concurrency &amp; Replay Suite Breakdown</strong></summary>
+<summary><strong>Expand 50-Check Self-Contained Regression, Concurrency &amp; Replay Suite Breakdown</strong></summary>
 
 Run `python ~/.gemini/bin/atg.py test` at any time. The suite is **100% self-contained** (uses synthetic 6,000-line Rust, 194 KB JSON, YAML, TOML, diff, and log fixtures) and verifies:
 
@@ -336,7 +336,7 @@ antigravity-token-guard/
 │   ├── idle_compact.py             # Silent background compactor + stale backup pruner
 │   ├── statusline.py               # Live CLI HUD (ctx, cache%, quota%)
 │   ├── configure_serena.py         # Cross-platform Serena REPL-only configurator
-│   └── test_level2_suite.py        # 38-check regression, stress, LSP & replay suite
+│   └── test_level2_suite.py        # 50-check regression, stress, LSP & replay suite
 ├── config/
 │   └── hooks.json                  # Portable PreInvocation & PreToolUse hook config
 └── examples/
