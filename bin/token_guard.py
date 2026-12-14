@@ -34,35 +34,28 @@ import re
 import sys
 import time
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
 
-def _env_int(primary: str, fallback: str | None, default: int) -> int:
-    for name in (primary, fallback):
-        if name:
-            val = os.environ.get(name)
-            if val is not None and val.strip() != "":
-                try:
-                    return int(val)
-                except ValueError:
-                    pass
-    return default
-
+from _common import FileLock, SURFACE_DIRS, atomic_write_json, env_int, gemini_root
 
 SOFT_UI_THRESHOLDS = (100_000, 160_000)
 MODEL_THRESHOLDS = (240_000, 360_000)
 ALL_THRESHOLDS = SOFT_UI_THRESHOLDS + MODEL_THRESHOLDS
 
-IDLE_CACHE_THRESHOLD_TOKENS = _env_int("TOKEN_GUARD_IDLE_TOKENS", "ATG_IDLE_TOKENS", 80000)
-IDLE_CACHE_TTL_SECONDS = _env_int("TOKEN_GUARD_IDLE_TTL_SECONDS", "ATG_IDLE_GAP_SECONDS", 300)
+IDLE_CACHE_THRESHOLD_TOKENS = env_int("TOKEN_GUARD_IDLE_TOKENS", "ATG_IDLE_TOKENS", 80000, min_val=1)
+IDLE_CACHE_TTL_SECONDS = env_int("TOKEN_GUARD_IDLE_TTL_SECONDS", "ATG_IDLE_GAP_SECONDS", 300, min_val=1)
 
-MAX_UNBOUNDED_FILE_LINES = _env_int("TOKEN_GUARD_MAX_UNBOUNDED_LINES", "ATG_MAX_UNBOUNDED_LINES", 250)
-UNBOUNDED_CAP_LINES = _env_int("TOKEN_GUARD_UNBOUNDED_CAP_LINES", "ATG_UNBOUNDED_MAX_LINES", 200)
-MAX_BOUNDED_SPAN_LINES = _env_int("TOKEN_GUARD_MAX_BOUNDED_SPAN", "ATG_EXPLICIT_MAX_LINES", 250)
-MAX_READ_BYTES = _env_int("TOKEN_GUARD_MAX_READ_BYTES", "ATG_MAX_READ_BYTES", 16384)
-MAX_SINGLE_LINE_BYTES = _env_int("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", "ATG_SINGLE_LINE_SPILL_BYTES", 20480)
+MAX_UNBOUNDED_FILE_LINES = env_int("TOKEN_GUARD_MAX_UNBOUNDED_LINES", "ATG_MAX_UNBOUNDED_LINES", 250, min_val=1)
+UNBOUNDED_CAP_LINES = env_int("TOKEN_GUARD_UNBOUNDED_CAP_LINES", "ATG_UNBOUNDED_MAX_LINES", 200, min_val=1)
+MAX_BOUNDED_SPAN_LINES = env_int("TOKEN_GUARD_MAX_BOUNDED_SPAN", "ATG_EXPLICIT_MAX_LINES", 250, min_val=1)
+MAX_READ_BYTES = env_int("TOKEN_GUARD_MAX_READ_BYTES", "ATG_MAX_READ_BYTES", 16384, min_val=1)
+MAX_SINGLE_LINE_BYTES = env_int("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", "ATG_SINGLE_LINE_SPILL_BYTES", 20480, min_val=1)
 
-READ_BOARD_DEFAULT_LIMIT = _env_int("TOKEN_GUARD_BOARD_LIMIT", "ATG_BOARD_DEFAULT_LIMIT", 25)
-PREFIX_PROTECT_TOKENS = _env_int("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", "ATG_PREFIX_GUARD_CTX", 80000)
-DUP_READ_STEP_WINDOW = _env_int("TOKEN_GUARD_DUP_WINDOW", "ATG_DUP_WINDOW", 15)
+READ_BOARD_DEFAULT_LIMIT = env_int("TOKEN_GUARD_BOARD_LIMIT", "ATG_BOARD_DEFAULT_LIMIT", 25, min_val=1)
+PREFIX_PROTECT_TOKENS = env_int("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", "ATG_PREFIX_GUARD_CTX", 80000, min_val=1)
+DUP_READ_STEP_WINDOW = env_int("TOKEN_GUARD_DUP_WINDOW", "ATG_DUP_WINDOW", 15, min_val=1)
 MAX_TRACKED_READS = 40
 MAX_CONV_FILES = 200
 PRUNE_KEEP_CONVS = 100
@@ -96,11 +89,7 @@ SKIP_MEDIA_BINARY_EXTS = frozenset({
     ".npy", ".npz", ".pt", ".pth", ".onnx", ".safetensors", ".gguf",
 })
 
-GEMINI_ROOT = os.path.normcase(
-    os.path.abspath(
-        os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
-    )
-)
+GEMINI_ROOT = os.path.normcase(gemini_root())
 GEMINI_CONFIG_DIR = os.path.normcase(os.path.join(GEMINI_ROOT, "config"))
 GEMINI_GLOBAL_MD = os.path.normcase(os.path.join(GEMINI_ROOT, "GEMINI.md"))
 
@@ -130,7 +119,15 @@ SERENA_HEADLESS_OVERRIDE_MSG = (
     "and all file-scope constraints."
 )
 
-SURFACE_DIRS = ("antigravity", "antigravity-cli", "antigravity-ide", "antigravity-acp")
+def _safe_mtime(path: str) -> float:
+    try:
+        return os.stat(path).st_mtime
+    except OSError:
+        return 0.0
+
+
+def _chunk_sort_key(path: str) -> tuple[float, str]:
+    return _safe_mtime(path), path
 
 
 def _resolve_transcript_candidates(transcript_path: str, conv_id: str = "") -> list[str]:
@@ -142,7 +139,7 @@ def _resolve_transcript_candidates(transcript_path: str, conv_id: str = "") -> l
         candidates.append(transcript_path)
         for chunk_sub in ("transcript_full", "transcript"):
             chunk_glob = os.path.join(log_dir, "chunks", chunk_sub, "*.jsonl")
-            chunks = sorted(glob.glob(chunk_glob), reverse=True)
+            chunks = sorted(glob.glob(chunk_glob), key=_chunk_sort_key, reverse=True)
             if chunks:
                 candidates.append(chunks[0])
     elif conv_id:
@@ -152,7 +149,11 @@ def _resolve_transcript_candidates(transcript_path: str, conv_id: str = "") -> l
                 candidates.append(os.path.join(log_dir, "transcript_full.jsonl"))
                 candidates.append(os.path.join(log_dir, "transcript.jsonl"))
                 for chunk_sub in ("transcript_full", "transcript"):
-                    chunks = sorted(glob.glob(os.path.join(log_dir, "chunks", chunk_sub, "*.jsonl")), reverse=True)
+                    chunks = sorted(
+                        glob.glob(os.path.join(log_dir, "chunks", chunk_sub, "*.jsonl")),
+                        key=_chunk_sort_key,
+                        reverse=True,
+                    )
                     if chunks:
                         candidates.append(chunks[0])
                 break
@@ -191,9 +192,12 @@ def _read_latest_context_tokens(transcript_path: str, conv_id: str = "") -> tupl
                             entry = json.loads(line)
                         except Exception:
                             continue
-                        if "input_tokens" in entry or "cache_read_tokens" in entry:
-                            in_tok = int(entry.get("input_tokens") or 0)
-                            cache_tok = int(entry.get("cache_read_tokens") or 0)
+                        if isinstance(entry, dict) and ("input_tokens" in entry or "cache_read_tokens" in entry):
+                            try:
+                                in_tok = int(entry.get("input_tokens") or 0)
+                                cache_tok = int(entry.get("cache_read_tokens") or 0)
+                            except (TypeError, ValueError):
+                                continue
                             model = str(entry.get("model") or "")
                             created_at = str(entry.get("created_at") or "")
                             return in_tok + cache_tok, model, created_at
@@ -209,55 +213,9 @@ LOCK_PATH = STATE_PATH + ".lock"
 STATS_LOCK_PATH = STATS_PATH + ".lock"
 
 
-class _state_lock:
-    """Lightweight cross-platform advisory file lock with fail-open timeout."""
-
+class _state_lock(FileLock):
     def __init__(self, lock_path: str = LOCK_PATH, timeout_s: float = 0.25) -> None:
-        self._lock_path = lock_path
-        self._timeout = timeout_s
-        self._fh = None
-
-    def __enter__(self):
-        try:
-            os.makedirs(os.path.dirname(self._lock_path), exist_ok=True)
-            self._fh = open(self._lock_path, "a+b")
-            deadline = time.monotonic() + self._timeout
-            while True:
-                try:
-                    if os.name == "nt":
-                        import msvcrt
-                        self._fh.seek(0)
-                        msvcrt.locking(self._fh.fileno(), msvcrt.LK_NBLCK, 1)
-                    else:
-                        import fcntl
-                        fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    break
-                except OSError:
-                    if time.monotonic() >= deadline:
-                        break
-                    time.sleep(0.01)
-        except Exception:
-            self._fh = None
-        return self
-
-    def __exit__(self, exc_type, exc, tb) -> None:
-        if self._fh is None:
-            return
-        try:
-            if os.name == "nt":
-                import msvcrt
-                self._fh.seek(0)
-                msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                import fcntl
-                fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
-        except Exception:
-            pass
-        try:
-            self._fh.close()
-        except Exception:
-            pass
-        self._fh = None
+        super().__init__(lock_path=lock_path, timeout_s=timeout_s)
 
 
 def _conv_path(conv_id: str) -> str:
@@ -274,26 +232,7 @@ def _load_json_dict(path: str) -> dict:
         return {}
 
 
-def _atomic_write_json(path: str, data: dict) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp_path = f"{path}.{os.getpid()}.{time.time_ns()}.tmp"
-    try:
-        with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
-        for attempt in range(4):
-            try:
-                os.replace(tmp_path, path)
-                return
-            except PermissionError:
-                if attempt == 3:
-                    raise
-                time.sleep(0.015 * (attempt + 1))
-    finally:
-        if os.path.exists(tmp_path):
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+_atomic_write_json = atomic_write_json
 
 
 def _prune_old_convs() -> None:
@@ -305,14 +244,10 @@ def _prune_old_convs() -> None:
         ]
         if len(conv_files) < MAX_CONV_FILES:
             return
-        conv_files.sort(key=lambda p: os.stat(p).st_mtime)
+        conv_files.sort(key=_safe_mtime)
         for old_p in conv_files[:-PRUNE_KEEP_CONVS]:
             try:
                 os.remove(old_p)
-            except OSError:
-                pass
-            try:
-                os.remove(old_p + ".lock")
             except OSError:
                 pass
     except OSError:
@@ -756,6 +691,7 @@ def _handle_pre_tool_use(payload: dict) -> dict:
 
         conv_id = str(payload.get("conversationId") or "")
         step_idx_raw = payload.get("stepIdx")
+        noise_retry = False
 
         if _is_high_noise_file(path):
             try:
@@ -790,6 +726,7 @@ def _handle_pre_tool_use(payload: dict) -> dict:
                     seen.pop(noise_key, None)
                 conv_state["seen_reads"] = seen
                 _save_conv_state(conv_path, conv_state)
+            noise_retry = is_retry
             if not is_retry:
                 _record_stats({"noise_reads_blocked": 1})
                 return {
@@ -835,7 +772,7 @@ def _handle_pre_tool_use(payload: dict) -> dict:
 
                 # Giant single-line file guard (minified JSON or spilled output.txt >20 KB on any inspected line).
                 # Denies once with guidance, allows immediate retry so no capability or data is ever lost.
-                if max_line_bytes > MAX_SINGLE_LINE_BYTES:
+                if max_line_bytes > MAX_SINGLE_LINE_BYTES and not noise_retry:
                     sl_key = f"single_line:{norm_path}|{start_line}"
                     prev_sl = seen.get(sl_key)
                     if not (
@@ -916,19 +853,28 @@ def _handle_pre_tool_use(payload: dict) -> dict:
 
 
 def main() -> int:
+    raw = ""
+    payload: dict | object = {}
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.buffer.read().decode("utf-8", errors="replace")
         payload = json.loads(raw) if raw.strip() else {}
     except Exception:
-        print("{}")
+        if "PreToolUse" in raw:
+            print('{"decision": "allow"}')
+        else:
+            print("{}")
         return 0
 
     try:
+        if not isinstance(payload, dict):
+            payload = {}
         event = str(payload.get("hookEventName") or "")
         if event == "PreToolUse":
             result = _handle_pre_tool_use(payload)
-        else:
+        elif event in ("PreInvocation", ""):
             result = _handle_pre_invocation(payload)
+        else:
+            result = {}
         print(json.dumps(result))
     except Exception:
         # Fail-open: never block or crash Antigravity

@@ -28,9 +28,9 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from _common import FileLock, atomic_write_json, gemini_root
 
-def _gemini_root() -> str:
-    return os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
+_gemini_root = gemini_root
 
 
 def _cmd_doctor(argv: list[str]) -> int:
@@ -38,7 +38,7 @@ def _cmd_doctor(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON")
     args = parser.parse_args(argv)
 
-    gemini_root = _gemini_root()
+    root = gemini_root()
     checks: list[tuple[str, bool, str]] = []
 
     checks.append(("Python >= 3.10", sys.version_info >= (3, 10), sys.version.split()[0]))
@@ -46,6 +46,7 @@ def _cmd_doctor(argv: list[str]) -> int:
     for rel in (
         "GEMINI.md",
         os.path.join("config", "hooks.json"),
+        os.path.join("bin", "_common.py"),
         os.path.join("bin", "token_guard.py"),
         os.path.join("bin", "outline.py"),
         os.path.join("bin", "run_bounded.py"),
@@ -54,10 +55,10 @@ def _cmd_doctor(argv: list[str]) -> int:
         os.path.join("bin", "configure_serena.py"),
         os.path.join("antigravity-cli", "statusline.py"),
     ):
-        full = os.path.join(gemini_root, rel)
+        full = os.path.join(root, rel)
         checks.append((f"File: ~/.gemini/{rel.replace(os.sep, '/')}", os.path.isfile(full), "present" if os.path.isfile(full) else "MISSING"))
 
-    hooks_p = os.path.join(gemini_root, "config", "hooks.json")
+    hooks_p = os.path.join(root, "config", "hooks.json")
     if os.path.isfile(hooks_p):
         try:
             with open(hooks_p, "r", encoding="utf-8") as fh:
@@ -69,7 +70,7 @@ def _cmd_doctor(argv: list[str]) -> int:
 
     agy_names = ("agy.exe", "agy") if os.name == "nt" else ("agy", "agy.exe")
     agy_path = next(
-        (os.path.join(gemini_root, "bin", n) for n in agy_names if os.path.isfile(os.path.join(gemini_root, "bin", n))),
+        (os.path.join(root, "bin", n) for n in agy_names if os.path.isfile(os.path.join(root, "bin", n))),
         None,
     ) or next((shutil.which(n) for n in agy_names if shutil.which(n)), None)
     checks.append(("Antigravity CLI (agy)", bool(agy_path), "detected" if agy_path else "not found (optional for hooks)"))
@@ -84,7 +85,7 @@ def _cmd_doctor(argv: list[str]) -> int:
     serena_cfg = os.path.expanduser("~/.serena/serena_config.yml")
     checks.append(("Serena config (~/.serena/serena_config.yml)", os.path.isfile(serena_cfg), "present" if os.path.isfile(serena_cfg) else "not initialized"))
 
-    tg_path = os.path.join(gemini_root, "bin", "token_guard.py")
+    tg_path = os.path.join(root, "bin", "token_guard.py")
     if os.path.isfile(tg_path):
         try:
             proc = subprocess.run(
@@ -98,6 +99,25 @@ def _cmd_doctor(argv: list[str]) -> int:
             checks.append(("token_guard.py fail-open smoke test", ok, f"rc={proc.returncode}"))
         except Exception as exc:
             checks.append(("token_guard.py fail-open smoke test", False, str(exc)))
+
+        try:
+            ptu_proc = subprocess.run(
+                [sys.executable, tg_path],
+                input=b'{"hookEventName":"PreToolUse","toolCall":{"name":"read_file","args":{}}}',
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=5,
+            )
+            ptu_ok = False
+            if ptu_proc.returncode == 0:
+                try:
+                    ptu_out = json.loads(ptu_proc.stdout.decode("utf-8", errors="replace"))
+                    ptu_ok = ptu_out == {"decision": "allow"}
+                except Exception:
+                    ptu_ok = False
+            checks.append(("token_guard.py PreToolUse fail-open smoke test", ptu_ok, f"rc={ptu_proc.returncode}"))
+        except Exception as exc:
+            checks.append(("token_guard.py PreToolUse fail-open smoke test", False, str(exc)))
 
     failed = 0
     rows = []
@@ -138,11 +158,11 @@ def _cmd_stats(argv: list[str]) -> int:
     parser.add_argument("--reset", action="store_true", help="Reset accumulated hook telemetry counters")
     args = parser.parse_args(argv)
 
-    gemini_root = _gemini_root()
+    root = gemini_root()
     state_path = (
         os.environ.get("TOKEN_GUARD_STATE")
         or os.environ.get("ATG_STATE")
-        or os.path.join(gemini_root, "cache", "token_guard_state.json")
+        or os.path.join(root, "cache", "token_guard_state.json")
     )
     cache_dir = os.path.dirname(os.path.abspath(state_path))
     stats_path = (
@@ -150,6 +170,29 @@ def _cmd_stats(argv: list[str]) -> int:
         or os.environ.get("ATG_STATS")
         or os.path.join(cache_dir, "token_guard_stats.json")
     )
+
+    if args.reset:
+        os.makedirs(cache_dir, exist_ok=True)
+        with FileLock(stats_path + ".lock"):
+            atomic_write_json(stats_path, {})
+        if os.path.isfile(state_path):
+            with FileLock(state_path + ".lock"):
+                state_reset: dict = {}
+                try:
+                    with open(state_path, "r", encoding="utf-8") as fh:
+                        loaded = json.load(fh)
+                    if isinstance(loaded, dict):
+                        state_reset = loaded
+                except Exception:
+                    state_reset = {}
+                if "__stats__" in state_reset:
+                    state_reset["__stats__"] = {}
+                    atomic_write_json(state_path, state_reset)
+        if args.as_json:
+            print(json.dumps({"reset": True}))
+        else:
+            print("Token Guard telemetry counters reset.")
+        return 0
 
     state = {}
     if os.path.isfile(state_path):
@@ -160,20 +203,6 @@ def _cmd_stats(argv: list[str]) -> int:
                 state = loaded
         except Exception:
             state = {}
-
-    if args.reset:
-        os.makedirs(cache_dir, exist_ok=True)
-        with open(stats_path, "w", encoding="utf-8") as fh:
-            json.dump({}, fh)
-        if os.path.isfile(state_path) and "__stats__" in state:
-            state["__stats__"] = {}
-            with open(state_path, "w", encoding="utf-8") as fh:
-                json.dump(state, fh)
-        if args.as_json:
-            print(json.dumps({"reset": True}))
-        else:
-            print("Token Guard telemetry counters reset.")
-        return 0
 
     raw_stats = {}
     if os.path.isfile(stats_path):
