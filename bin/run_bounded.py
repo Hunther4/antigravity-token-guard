@@ -1,7 +1,8 @@
 """Lossless bounded command runner for noisy builds, tests, and searches.
 
-- Strips ANSI escape codes before error matching and consecutive spam deduplication (disable with --no-ansi-strip)
-  while preserving the complete raw output verbatim in the spilled log file.
+- Streams child output line-by-line so multi-hundred-MB logs never blow up RAM.
+- Strips ANSI escape codes (CSI + OSC) before error matching and consecutive spam deduplication
+  (disable with --no-ansi-strip) while preserving the complete raw output verbatim in the spilled log file.
 - Collapses consecutive identical spam lines (e.g. progress bars) into `[xN repeated]` lossless summaries.
 - If output <= 12,000 chars: prints 100% verbatim and preserves exit code.
 - If > 12,000 chars: saves the complete raw output to <temp>/agy_cmd_logs/ and prints:
@@ -13,11 +14,13 @@
 """
 
 import argparse
+from collections import deque
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 MAX_VERBATIM_CHARS = 12_000
@@ -26,38 +29,23 @@ TAIL_LINES = 60
 MAX_ERR_LINES = 40
 SPILL_RETENTION_DAYS = 7
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 ERR_RE = re.compile(
-    r"(?i)\b(error(?:\[E\d+\])?:|panicked at|FAIL(?:ED)?|traceback|exception:|fatal:|thread '.+' panicked)"
+    r"(?i)\b(error(?:\[E\d+\])?:|panicked at|FAIL(?:ED)?|traceback|exception:|fatal:|thread '.+' panicked|"
+    r"(?:Syntax|Type|Value|Assertion|Attribute|Key|Index)Error:)"
 )
+
+MAX_SUMMARY_LINE_CHARS = 400
+MIN_SUMMARY_BUDGET = 512
+
+
+def _trunc_line(line: str, limit: int = MAX_SUMMARY_LINE_CHARS) -> str:
+    return line if len(line) <= limit else line[:limit] + "... [truncated]"
 
 
 def _strip_ansi(text: str) -> str:
     return ANSI_RE.sub("", text)
-
-
-def _dedupe_consecutive(lines: list[str], strip_ansi: bool = True) -> list[str]:
-    """Collapse 3+ consecutive identical lines into a single line with repeat count."""
-    if len(lines) < 3:
-        return lines
-    out: list[str] = []
-    i = 0
-    n = len(lines)
-    while i < n:
-        cur = lines[i]
-        cur_key = _strip_ansi(cur) if strip_ansi else cur
-        j = i + 1
-        while j < n and ((_strip_ansi(lines[j]) if strip_ansi else lines[j]) == cur_key):
-            j += 1
-        count = j - i
-        if count >= 3:
-            display = cur_key if strip_ansi else cur
-            out.append(f"{display}  [x{count} repeated]")
-        else:
-            out.extend(lines[i:j])
-        i = j
-    return out
 
 
 def _prune_old_logs(log_dir: str) -> None:
@@ -74,6 +62,68 @@ def _prune_old_logs(log_dir: str) -> None:
                 pass
     except OSError:
         pass
+
+
+class _StreamDeduper:
+    """Bounded streaming consecutive-line deduplicator."""
+
+    def __init__(self, max_chars: int, strip_ansi: bool) -> None:
+        self._max_chars = max_chars
+        self._strip_ansi = strip_ansi
+        self.overflowed = False
+        self._out: list[str] = []
+        self._out_chars = 0
+        self._run_key: str | None = None
+        self._run_raw: list[str] = []
+        self._run_count = 0
+
+    def _emit_line(self, line: str) -> None:
+        add = len(line) + (1 if self._out else 0)
+        if self._out_chars + add > self._max_chars:
+            self.overflowed = True
+            self._out.clear()
+            return
+        self._out.append(line)
+        self._out_chars += add
+
+    def _flush_run(self) -> None:
+        if self.overflowed or self._run_key is None or self._run_count == 0:
+            return
+        if self._run_count >= 3:
+            display = self._run_key if self._strip_ansi else self._run_raw[0]
+            self._emit_line(f"{display}  [x{self._run_count} repeated]")
+        else:
+            for item in self._run_raw:
+                self._emit_line(item)
+                if self.overflowed:
+                    break
+        self._run_key = None
+        self._run_raw.clear()
+        self._run_count = 0
+
+    def feed(self, line_no_nl: str) -> None:
+        if self.overflowed:
+            return
+        key = _strip_ansi(line_no_nl) if self._strip_ansi else line_no_nl
+        if self._run_key is not None and key == self._run_key:
+            self._run_count += 1
+            if self._run_count <= 2:
+                self._run_raw.append(line_no_nl)
+            return
+        self._flush_run()
+        if not self.overflowed:
+            self._run_key = key
+            self._run_raw = [line_no_nl]
+            self._run_count = 1
+
+    def finish(self, ended_with_nl: bool) -> str | None:
+        self._flush_run()
+        if self.overflowed:
+            return None
+        text = "\n".join(self._out) + ("\n" if ended_with_nl and self._out else "")
+        if len(text) <= self._max_chars:
+            return text
+        return None
 
 
 def main() -> int:
@@ -100,68 +150,178 @@ def main() -> int:
         cmd = rest
         use_shell = False
 
+    max_chars = max(0, args.max_chars)
+    summary_budget = max(args.max_chars, MIN_SUMMARY_BUDGET)
+    head_limit = max(1, args.head)
+    tail_limit = max(1, args.tail)
+    strip_ansi = not args.no_ansi_strip
+
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             cmd,
             shell=use_shell,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            timeout=args.timeout if args.timeout > 0 else None,
         )
-    except subprocess.TimeoutExpired as exc:
-        partial = (exc.stdout or b"").decode("utf-8", errors="replace")
-        sys.stdout.write(partial[-args.max_chars:])
+    except OSError as exc:
+        print(f"[run_bounded] Failed to execute command: {exc}", file=sys.stderr)
+        return 127
+
+    timed_out = threading.Event()
+    timer: threading.Timer | None = None
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        try:
+            proc.terminate()
+            try:
+                proc.wait(timeout=1.0)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        except OSError:
+            pass
+
+    if args.timeout > 0:
+        timer = threading.Timer(args.timeout, _on_timeout)
+        timer.daemon = True
+        timer.start()
+
+    raw_chunks: list[str] = []
+    spilled = False
+    spill_fh = None
+    log_path = ""
+    total_chars = 0
+    total_lines = 0
+    ended_with_nl = False
+
+    head: list[str] = []
+    tail: deque[tuple[int, str]] = deque(maxlen=tail_limit)
+    mid_err_candidates: list[tuple[int, str]] = []
+    deduper = _StreamDeduper(max_chars=max_chars, strip_ansi=strip_ansi)
+    recent_raw_tail: deque[str] = deque()
+    recent_raw_chars = 0
+
+    def _open_spill() -> None:
+        nonlocal spilled, spill_fh, log_path
+        log_dir = os.path.join(tempfile.gettempdir(), "agy_cmd_logs")
+        os.makedirs(log_dir, exist_ok=True)
+        _prune_old_logs(log_dir)
+        log_path = os.path.join(log_dir, f"cmd_{time.time_ns()}_{os.getpid()}.log")
+        spill_fh = open(log_path, "w", encoding="utf-8", errors="replace")
+        if raw_chunks:
+            spill_fh.writelines(raw_chunks)
+            raw_chunks.clear()
+        spilled = True
+
+    try:
+        assert proc.stdout is not None
+        for raw_bytes in proc.stdout:
+            chunk = raw_bytes.decode("utf-8", errors="replace")
+            total_chars += len(chunk)
+            ended_with_nl = chunk.endswith(("\n", "\r"))
+            if max_chars > 0:
+                recent_raw_tail.append(chunk)
+                recent_raw_chars += len(chunk)
+                while len(recent_raw_tail) > 1 and (recent_raw_chars - len(recent_raw_tail[0])) >= max_chars:
+                    recent_raw_chars -= len(recent_raw_tail.popleft())
+
+            if not spilled:
+                if total_chars > max_chars:
+                    _open_spill()
+                    assert spill_fh is not None
+                    spill_fh.write(chunk)
+                else:
+                    raw_chunks.append(chunk)
+            else:
+                assert spill_fh is not None
+                spill_fh.write(chunk)
+
+            line_no_nl = chunk.rstrip("\r\n")
+            total_lines += 1
+            deduper.feed(line_no_nl)
+
+            if total_lines <= head_limit:
+                head.append(_trunc_line(line_no_nl))
+            else:
+                tail.append((total_lines, _trunc_line(line_no_nl)))
+                if len(mid_err_candidates) < MAX_ERR_LINES + tail_limit:
+                    candidate = _strip_ansi(line_no_nl) if strip_ansi else line_no_nl
+                    if ERR_RE.search(candidate):
+                        mid_err_candidates.append((total_lines, f"L{total_lines}: {candidate[:220]}"))
+        proc.wait()
+    finally:
+        if timer is not None:
+            timer.cancel()
+        if spill_fh is not None:
+            try:
+                spill_fh.close()
+            except OSError:
+                pass
+
+    if timed_out.is_set():
+        if log_path and os.path.exists(log_path):
+            try:
+                os.remove(log_path)
+            except OSError:
+                pass
+        if max_chars > 0 and recent_raw_tail:
+            partial = "".join(recent_raw_tail)
+            sys.stdout.write(partial[-max_chars:])
         print(f"\n[run_bounded] Command timed out after {args.timeout}s", file=sys.stderr)
         return 124
 
-    raw = proc.stdout.decode("utf-8", errors="replace")
+    rc = proc.returncode if proc.returncode is not None else 0
 
-    if len(raw) <= args.max_chars:
-        sys.stdout.write(raw)
-        return proc.returncode
+    if not spilled:
+        sys.stdout.write("".join(raw_chunks))
+        return rc
 
-    strip_ansi = not args.no_ansi_strip
-    raw_lines = raw.splitlines()
-    deduped_lines = _dedupe_consecutive(raw_lines, strip_ansi=strip_ansi)
-    deduped_text = "\n".join(deduped_lines) + ("\n" if raw.endswith("\n") else "")
-    if len(deduped_text) <= args.max_chars:
+    deduped_text = deduper.finish(ended_with_nl=ended_with_nl)
+    if deduped_text is not None:
+        if log_path and os.path.exists(log_path):
+            try:
+                os.remove(log_path)
+            except OSError:
+                pass
         sys.stdout.write(deduped_text)
-        return proc.returncode
+        return rc
 
-    log_dir = os.path.join(tempfile.gettempdir(), "agy_cmd_logs")
-    os.makedirs(log_dir, exist_ok=True)
-    _prune_old_logs(log_dir)
-    log_path = os.path.join(log_dir, f"cmd_{int(time.time())}_{os.getpid()}.log")
-    with open(log_path, "w", encoding="utf-8", errors="replace") as fh:
-        fh.write(raw)
+    tail_items = list(tail)
+    tail_start_line = tail_items[0][0] if tail_items else total_lines + 1
+    tail_lines = [txt for _, txt in tail_items]
+    mid_errors = [txt for lineno, txt in mid_err_candidates if lineno < tail_start_line][:MAX_ERR_LINES]
 
-    total_lines = len(raw_lines)
-    head_n = max(1, args.head)
-    tail_n = max(1, args.tail)
-    head = raw_lines[:head_n]
-    tail = raw_lines[-tail_n:] if total_lines > head_n else []
-    tail_start_idx = max(head_n, total_lines - tail_n)
-
-    mid_errors: list[str] = []
-    for idx in range(head_n, tail_start_idx):
-        candidate = _strip_ansi(raw_lines[idx]) if strip_ansi else raw_lines[idx]
-        if ERR_RE.search(candidate):
-            mid_errors.append(f"L{idx + 1}: {candidate[:220]}")
-            if len(mid_errors) >= MAX_ERR_LINES:
-                break
-
-    print(
+    header = (
         f"[run_bounded] Output spilled to {log_path} "
-        f"({total_lines} lines, {len(raw):,} chars, exit={proc.returncode})"
+        f"({total_lines} lines, {total_chars:,} chars, exit={rc})"
     )
-    print(f"--- HEAD (lines 1-{len(head)}) ---")
-    print("\n".join(head))
-    if mid_errors:
-        print(f"--- EXTRACTED ERRORS/PANICS IN MIDDLE ({len(mid_errors)} shown) ---")
-        print("\n".join(mid_errors))
-    print(f"--- TAIL (lines {tail_start_idx + 1}-{total_lines}) ---")
-    print("\n".join(tail))
-    return proc.returncode
+
+    def _render(h: list[str], errs: list[str], t: list[str], t_start_line: int) -> str:
+        parts = [header, f"--- HEAD (lines 1-{len(h)}) ---", *h]
+        if errs:
+            parts.extend([f"--- EXTRACTED ERRORS/PANICS IN MIDDLE ({len(errs)} shown) ---", *errs])
+        if t:
+            parts.extend([f"--- TAIL (lines {t_start_line}-{total_lines}) ---", *t])
+        return "\n".join(parts) + "\n"
+
+    shown_tail_start_line = tail_start_line
+    rendered = _render(head, mid_errors, tail_lines, shown_tail_start_line)
+    while len(rendered) > summary_budget and (len(head) > 1 or len(tail_lines) > 1):
+        if len(head) >= len(tail_lines) and len(head) > 1:
+            head.pop()
+        elif len(tail_lines) > 1:
+            tail_lines.pop(0)
+            shown_tail_start_line += 1
+        rendered = _render(head, mid_errors, tail_lines, shown_tail_start_line)
+    while len(rendered) > summary_budget and mid_errors:
+        mid_errors.pop()
+        rendered = _render(head, mid_errors, tail_lines, shown_tail_start_line)
+    if len(rendered) > summary_budget:
+        suffix = "... [truncated]\n"
+        rendered = rendered[: max(0, summary_budget - len(suffix))] + suffix
+
+    sys.stdout.write(rendered)
+    return rc
 
 
 if __name__ == "__main__":

@@ -1,19 +1,27 @@
 """Fast cross-surface daily token, cache-hit, cold-miss, high-context, and top-tool audit report.
 
-Covers all Antigravity surfaces (App, IDE, CLI, ACP) and supports both monolithic
-`transcript_full.jsonl` and rotated `chunks/transcript_full/*.jsonl` logs.
+Covers all Antigravity surfaces (App, IDE, CLI, ACP) and supports monolithic
+`transcript_full.jsonl`, `transcript.jsonl`, and rotated `chunks/transcript_full/*.jsonl`
+or `chunks/transcript/*.jsonl` logs.
 """
 
 import argparse
 from collections import Counter, defaultdict
 import csv
+from datetime import datetime, timezone
 import glob
 import json
 import os
 import sys
 import time
 
-GEMINI_ROOT = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from _common import gemini_root
+
+GEMINI_ROOT = gemini_root()
 
 SURFACES = (
     ("App", os.path.join(GEMINI_ROOT, "antigravity", "brain")),
@@ -40,36 +48,65 @@ CSV_FIELDS = (
 )
 
 
+def _safe_mtime(path: str) -> float:
+    try:
+        return os.path.getmtime(path)
+    except OSError:
+        return 0.0
+
+
+def _day_from_mtime(path: str) -> str:
+    ts = _safe_mtime(path)
+    if ts <= 0:
+        return "unknown"
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    except (OSError, OverflowError, ValueError):
+        return "unknown"
+
+
 def _iter_conversation_transcripts(root: str, cutoff_mtime: float):
     """Yield (conversation_id, list_of_jsonl_paths) for each active conversation under brain root."""
     if not os.path.isdir(root):
         return
-    for cid in os.listdir(root):
+    try:
+        cids = os.listdir(root)
+    except OSError:
+        return
+    for cid in cids:
         log_dir = os.path.join(root, cid, ".system_generated", "logs")
         if not os.path.isdir(log_dir):
             continue
         full_p = os.path.join(log_dir, "transcript_full.jsonl")
-        if os.path.isfile(full_p) and os.path.getsize(full_p) > 0:
-            try:
-                if os.path.getmtime(full_p) >= cutoff_mtime:
-                    yield cid, [full_p]
-            except OSError:
-                pass
-            continue
-
-        chunks = sorted(glob.glob(os.path.join(log_dir, "chunks", "transcript_full", "*.jsonl")))
-        if not chunks:
-            std_p = os.path.join(log_dir, "transcript.jsonl")
-            if os.path.isfile(std_p) and os.path.getsize(std_p) > 0:
-                chunks = [std_p]
-        if not chunks:
-            continue
         try:
-            newest_mtime = max(os.path.getmtime(p) for p in chunks)
-            if newest_mtime >= cutoff_mtime:
-                yield cid, chunks
+            if os.path.isfile(full_p) and os.path.getsize(full_p) > 0:
+                if _safe_mtime(full_p) >= cutoff_mtime:
+                    yield cid, [full_p]
+                continue
         except OSError:
             pass
+
+        chunks = sorted(
+            glob.glob(os.path.join(log_dir, "chunks", "transcript_full", "*.jsonl")),
+            key=lambda p: (_safe_mtime(p), p),
+        )
+        if not chunks:
+            chunks = sorted(
+                glob.glob(os.path.join(log_dir, "chunks", "transcript", "*.jsonl")),
+                key=lambda p: (_safe_mtime(p), p),
+            )
+        if not chunks:
+            std_p = os.path.join(log_dir, "transcript.jsonl")
+            try:
+                if os.path.isfile(std_p) and os.path.getsize(std_p) > 0:
+                    chunks = [std_p]
+            except OSError:
+                pass
+        if not chunks:
+            continue
+        newest_mtime = max((_safe_mtime(p) for p in chunks), default=0.0)
+        if newest_mtime >= cutoff_mtime:
+            yield cid, chunks
 
 
 def collect(
@@ -80,7 +117,8 @@ def collect(
     by_tool: bool = False,
     top_tools: int = 10,
 ) -> None:
-    cutoff_mtime = time.time() - (max(1, days) + 2) * 86400
+    days = max(1, days)
+    cutoff_mtime = time.time() - (days + 2) * 86400
     by_day_surface = defaultdict(
         lambda: {
             "convs": set(),
@@ -104,14 +142,14 @@ def collect(
     for surface, root in active_surfaces:
         for cid, paths in _iter_conversation_transcripts(root, cutoff_mtime):
             last_tool = ""
-            last_day = "unknown"
+            last_day = _day_from_mtime(paths[0]) if paths else "unknown"
             for path in paths:
                 try:
                     with open(path, "r", encoding="utf-8", errors="replace") as fh:
                         for line in fh:
                             has_tok = ('"input_tokens"' in line or '"cache_read_tokens"' in line)
                             has_tc = ('"tool_calls"' in line)
-                            is_gen = ('"GENERIC"' in line)
+                            is_gen = ('"type":"GENERIC"' in line or '"type": "GENERIC"' in line)
 
                             if not (has_tok or has_tc or is_gen):
                                 continue
@@ -127,14 +165,19 @@ def collect(
                                 d = json.loads(line)
                             except Exception:
                                 continue
+                            if not isinstance(d, dict):
+                                continue
 
-                            day = (d.get("created_at") or last_day)[:10]
+                            created_raw = d.get("created_at")
+                            day = (str(created_raw)[:10] if isinstance(created_raw, str) and len(created_raw) >= 10 else last_day)
                             if day != "unknown":
                                 last_day = day
 
                             tcs = d.get("tool_calls") or []
                             if tcs and isinstance(tcs, list):
-                                last_tool = str((tcs[-1] or {}).get("name") or "")
+                                tail_tc = tcs[-1]
+                                if isinstance(tail_tc, dict):
+                                    last_tool = str(tail_tc.get("name") or "")
 
                             if d.get("type") == "GENERIC" and last_tool:
                                 sz = len(str(d.get("content") or ""))
@@ -144,9 +187,12 @@ def collect(
                             if not has_tok:
                                 continue
 
-                            in_t = int(d.get("input_tokens") or 0)
-                            ca_t = int(d.get("cache_read_tokens") or 0)
-                            out_t = int(d.get("output_tokens") or 0)
+                            try:
+                                in_t = int(d.get("input_tokens") or 0)
+                                ca_t = int(d.get("cache_read_tokens") or 0)
+                                out_t = int(d.get("output_tokens") or 0)
+                            except (TypeError, ValueError):
+                                continue
                             ctx = in_t + ca_t
 
                             b = by_day_surface[(day, surface)]
@@ -199,7 +245,6 @@ def collect(
     )
     avg_cold_tok = round(tot_cold_tok / tot_cold) if tot_cold else 0
     cold_share_pct = round((tot_cold_tok / tot_in * 100.0), 1) if tot_in else 0.0
-    # Estimate cold-miss tokens if average cold miss is kept at <=50k via /compact + bounding
     lean_cold_target = 50_000
     est_lean_cold_tok = sum(
         min(avg_cold_tok, lean_cold_target) for _ in range(tot_cold)
@@ -282,9 +327,10 @@ def collect(
     if tot_steps:
         print("-" * len(header))
         grand = tot_in + tot_ca
+        hit_total = (tot_ca / grand * 100.0) if grand else 0.0
         print(
             f"TOTAL ({days}d): steps={tot_steps:,d} | avg_ctx={(grand/tot_steps)/1000:.1f}k | "
-            f"uncached={tot_in:,d} ({tot_in//tot_steps:,d}/step) | hit={tot_ca/grand*100:.1f}% | "
+            f"uncached={tot_in:,d} ({tot_in//tot_steps:,d}/step) | hit={hit_total:.1f}% | "
             f"cold_misses={tot_cold} ({tot_cold_tok:,d} tok) | >=160k={tot_hi_steps/tot_steps*100:.1f}%"
         )
         if tot_cold > 0:
@@ -309,7 +355,7 @@ def collect(
 def main() -> int:
     parser = argparse.ArgumentParser(description="Antigravity cross-surface token usage auditor")
     parser.add_argument("days", nargs="?", type=int, default=14)
-    parser.add_argument("--json", action="store_true", help="Emit JSON array output")
+    parser.add_argument("--json", action="store_true", help="Emit JSON output")
     parser.add_argument("--csv", action="store_true", help="Emit RFC 4180 CSV output")
     parser.add_argument("--surface", default="", help="Filter by surface (App, IDE, CLI, ACP)")
     parser.add_argument("--by-tool", action="store_true", help="Show top tool payload breakdown")

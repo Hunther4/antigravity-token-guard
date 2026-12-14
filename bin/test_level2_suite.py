@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from datetime import datetime, timedelta, timezone
 import glob
+import hashlib
 import json
 import os
 import re
@@ -28,6 +29,12 @@ STATE_PATH = (
     os.environ.get("ATG_STATE")
     or os.environ.get("TOKEN_GUARD_STATE")
     or os.path.join(GEMINI_ROOT, "cache", "token_guard_state.json")
+)
+CACHE_DIR = os.path.dirname(os.path.abspath(STATE_PATH))
+STATS_PATH = (
+    os.environ.get("ATG_STATS")
+    or os.environ.get("TOKEN_GUARD_STATS")
+    or os.path.join(CACHE_DIR, "token_guard_stats.json")
 )
 TOKEN_GUARD = os.path.join(BIN_DIR, "token_guard.py")
 OUTLINE_PY = os.path.join(BIN_DIR, "outline.py")
@@ -81,22 +88,31 @@ def check(name: str, cond: bool, detail: str = "") -> None:
         print(f"  [FAIL] {name}" + (f" ({detail})" if detail else ""))
 
 
-def run_hook(payload_obj) -> tuple[dict, float, int]:
+def run_hook(payload_obj, env_extra: dict | None = None) -> tuple[dict, float, int]:
     t0 = time.perf_counter()
     inp = payload_obj if isinstance(payload_obj, str) else json.dumps(payload_obj)
     cwd = CONFIG_DIR if os.path.isdir(CONFIG_DIR) else BIN_DIR
     script = os.path.relpath(TOKEN_GUARD, cwd)
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
     proc = subprocess.run(
         [sys.executable, script],
         cwd=cwd,
         input=inp.encode("utf-8"),
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        env=env,
         timeout=10,
     )
     dt_ms = (time.perf_counter() - t0) * 1000.0
     out = proc.stdout.decode("utf-8", errors="replace").strip()
     return (json.loads(out) if out else {}), dt_ms, proc.returncode
+
+
+def _conv_state_file(conv_id: str) -> str:
+    digest = hashlib.sha256(conv_id.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(CACHE_DIR, f"conv_{digest}.json")
 
 
 def _build_synthetic_rust(path: str, total_lines: int = 6000) -> None:
@@ -137,6 +153,34 @@ def _build_synthetic_json(path: str) -> None:
 def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
     print("\n=== 1. REGRESSION TESTS: token_guard.py ===")
     orig_state = open(STATE_PATH, "rb").read() if os.path.isfile(STATE_PATH) else None
+    orig_stats = open(STATS_PATH, "rb").read() if os.path.isfile(STATS_PATH) else None
+    test_conv_ids = [
+        "__default__",
+        "__test_dup_conv__",
+        "__test_subslice_conv__",
+        "__test_union_conv__",
+        "__test_inv_conv__",
+        "__test_sl_conv__",
+        "__test_sl2_conv__",
+        "__test_noise_conv__",
+        "__test_minjs_conv__",
+        "__test_utf8_conv__",
+        "__test_relpath_conv__",
+        "__test_pi_conv__",
+        "__test_chunk_conv__",
+        "__test_idle_conv__",
+        "__test_brief_conv__",
+        "__test_normal_conv__",
+        "__test_cmd_conv__",
+        "__test_search_dedupe__",
+        "__test_pref_mcp__",
+        "__test_prewarn__",
+        "__test_env_override__",
+        "__stress_0__",
+        "__stress_1__",
+        "__stress_2__",
+        "__stress_3__",
+    ]
     metrics: dict = {}
     big_rs = os.path.join(tmp_dir, "big_module.rs")
     big_json = os.path.join(tmp_dir, "telemetry_dump.json")
@@ -486,6 +530,130 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             pw_sm.get("systemMessage") == "" and "Cache Warmth" in pw_md and r_pw2 == {},
         )
 
+        # v1.3.1: Giant line on line 2 (not just line 1) triggers single-line guard + retry allow
+        spill_l2_file = os.path.join(tmp_dir, "line2_spill.txt")
+        with open(spill_l2_file, "w", encoding="utf-8") as fh:
+            fh.write("header line 1\n")
+            fh.write("{" + ('"k":"val",' * 4500) + "}\n")
+        conv_sl2 = "__test_sl2_conv__"
+        rl2_1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_sl2, "stepIdx": 30,
+            "toolCall": {"name": "read_file", "args": {"Path": spill_l2_file, "StartLine": 1, "EndLine": 200}},
+        })
+        rl2_2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_sl2, "stepIdx": 31,
+            "toolCall": {"name": "read_file", "args": {"Path": spill_l2_file, "StartLine": 1, "EndLine": 200}},
+        })
+        check(
+            "Single-line guard catches giant line on line 2: deny once -> retry allow",
+            rl2_1.get("decision") == "deny"
+            and "line 2" in rl2_1.get("reason", "").lower()
+            and rl2_2.get("decision") == "allow",
+            f"{rl2_1.get('decision')}->{rl2_2.get('decision')}",
+        )
+
+        # v1.3.1: High-noise lockfile guard (package-lock.json): deny once -> immediate retry allow
+        lock_file = os.path.join(tmp_dir, "package-lock.json")
+        with open(lock_file, "w", encoding="utf-8") as fh:
+            fh.write('{\n  "name": "demo",\n  "lockfileVersion": 3\n}\n')
+        conv_noise = "__test_noise_conv__"
+        rn1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_noise, "stepIdx": 40,
+            "toolCall": {"name": "read_file", "args": {"Path": lock_file}},
+        })
+        rn2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_noise, "stepIdx": 41,
+            "toolCall": {"name": "read_file", "args": {"Path": lock_file}},
+        })
+        check(
+            "High-noise lockfile guard (package-lock.json): deny once -> retry allow",
+            rn1.get("decision") == "deny"
+            and "outline.py" in rn1.get("reason", "")
+            and rn2.get("decision") == "allow",
+            f"{rn1.get('decision')}->{rn2.get('decision')}",
+        )
+
+        # v1.3.1: High-noise minified bundle with >20KB single line: 1 retry (deny -> allow, never double-deny)
+        min_js = os.path.join(tmp_dir, "app.min.js")
+        with open(min_js, "w", encoding="utf-8") as fh:
+            fh.write("var x='" + ("a" * 25000) + "';\n")
+        conv_min = "__test_minjs_conv__"
+        rm1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_min, "stepIdx": 50,
+            "toolCall": {"name": "read_file", "args": {"Path": min_js}},
+        })
+        rm2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_min, "stepIdx": 51,
+            "toolCall": {"name": "read_file", "args": {"Path": min_js}},
+        })
+        check(
+            "Minified >20KB file (app.min.js) allows on first retry (single deny)",
+            rm1.get("decision") == "deny" and rm2.get("decision") == "allow",
+            f"{rm1.get('decision')}->{rm2.get('decision')}",
+        )
+
+        # v1.3.1: UTF-8 non-ASCII payload + negative env_int clamping (no EndLine < StartLine)
+        r_utf8, _, rc_utf8 = run_hook(
+            {
+                "hookEventName": "PreToolUse",
+                "conversationId": "__test_utf8_conv__",
+                "stepIdx": 1,
+                "toolCall": {"name": "read_file", "args": {"Path": big_rs}},
+                "note": "café 日本語 🚀",
+            },
+            env_extra={"TOKEN_GUARD_UNBOUNDED_CAP_LINES": "-5"},
+        )
+        ov_utf8 = r_utf8.get("overwrite", {})
+        check(
+            "UTF-8 payload + negative env_int clamps safely (EndLine >= StartLine)",
+            rc_utf8 == 0
+            and r_utf8.get("decision") == "allow"
+            and int(ov_utf8.get("EndLine", 0)) >= int(ov_utf8.get("StartLine", 1)),
+            str(ov_utf8),
+        )
+
+        # v1.3.1 (Issue #2): Retrying one sub-slice does not silence duplicate warnings on other sub-slices
+        sub_file = os.path.join(tmp_dir, "subslice.rs")
+        open(sub_file, "w", encoding="utf-8").write("\n".join(f"row {i}" for i in range(1, 101)))
+        conv_ss = "__test_subslice_conv__"
+        ss1, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_ss, "stepIdx": 1,
+            "toolCall": {"name": "read_file", "args": {"Path": sub_file, "StartLine": 1, "EndLine": 100}},
+        })
+        ss2, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_ss, "stepIdx": 2,
+            "toolCall": {"name": "read_file", "args": {"Path": sub_file, "StartLine": 10, "EndLine": 20}},
+        })
+        ss3, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_ss, "stepIdx": 3,
+            "toolCall": {"name": "read_file", "args": {"Path": sub_file, "StartLine": 10, "EndLine": 20}},
+        })
+        ss4, _, _ = run_hook({
+            "hookEventName": "PreToolUse", "conversationId": conv_ss, "stepIdx": 4,
+            "toolCall": {"name": "read_file", "args": {"Path": sub_file, "StartLine": 30, "EndLine": 40}},
+        })
+        check(
+            "Sub-slice retry does not silence duplicate warnings for other sub-slices",
+            ss1.get("decision") == "allow"
+            and ss2.get("decision") == "deny"
+            and ss3.get("decision") == "allow"
+            and ss4.get("decision") == "deny",
+            f"{ss1.get('decision')}->{ss2.get('decision')}->{ss3.get('decision')}->{ss4.get('decision')}",
+        )
+
+        # v1.3.1 (Issue #2): Relative Path resolves against payload cwd
+        r_rel, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_relpath_conv__",
+            "cwd": tmp_dir,
+            "toolCall": {"name": "read_file", "args": {"Path": "big_module.rs"}},
+        })
+        check(
+            "Relative Path resolves via payload cwd and applies read cap",
+            r_rel.get("overwrite") == {"StartLine": 1, "EndLine": 200},
+            str(r_rel),
+        )
+
         # v1.3.0: ATG_* env var override works (ATG_AUTO_WRAP_COMMANDS=0)
         env_no_wrap = os.environ.copy()
         env_no_wrap["ATG_AUTO_WRAP_COMMANDS"] = "0"
@@ -508,10 +676,11 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
         )
 
         print("\n=== 2. CONCURRENCY & LATENCY STRESS TEST (8 parallel hooks, 4 workers) ===")
+        stress_convs = [f"__stress_{i % 4}__" for i in range(8)]
         def worker(i: int):
             return run_hook({
                 "hookEventName": "PreToolUse",
-                "conversationId": f"__stress_{i % 2}__",
+                "conversationId": stress_convs[i],
                 "stepIdx": 100 + i,
                 "toolCall": {"name": "read_file", "args": {"Path": big_rs, "StartLine": 1 + i * 300, "EndLine": 600 + i * 300}},
             })
@@ -519,11 +688,25 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             results = list(ex.map(worker, range(8)))
         latencies = [dt for _, dt, _ in results]
         all_ok = all(rc == 0 and res.get("decision") == "allow" and "overwrite" in res for res, _, rc in results)
+        conv_files_ok = True
+        for cid in sorted(set(stress_convs)):
+            cf = _conv_state_file(cid)
+            if not os.path.isfile(cf):
+                conv_files_ok = False
+                break
+            try:
+                cdata = json.load(open(cf, "r", encoding="utf-8"))
+                if not isinstance(cdata, dict) or len(cdata.get("seen_reads", {})) < 2:
+                    conv_files_ok = False
+                    break
+            except Exception:
+                conv_files_ok = False
+                break
         metrics["hook_median_ms"] = round(statistics.median(latencies), 1)
         metrics["hook_max_ms"] = round(max(latencies), 1)
         check(
-            "8 parallel hook invocations succeeded with 0 lock errors",
-            all_ok,
+            "8 parallel hook invocations succeeded with isolated per-conv state & 0 lock errors",
+            all_ok and conv_files_ok,
             f"median={metrics['hook_median_ms']}ms, max={metrics['hook_max_ms']}ms",
         )
     finally:
@@ -531,6 +714,18 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             open(STATE_PATH, "wb").write(orig_state)
         elif os.path.isfile(STATE_PATH):
             os.remove(STATE_PATH)
+        if orig_stats is not None:
+            open(STATS_PATH, "wb").write(orig_stats)
+        elif os.path.isfile(STATS_PATH):
+            os.remove(STATS_PATH)
+        for cid in test_conv_ids:
+            cf = _conv_state_file(cid)
+            for p in (cf, cf + ".lock"):
+                if os.path.isfile(p):
+                    try:
+                        os.remove(p)
+                    except OSError:
+                        pass
 
     return big_rs, big_json, metrics
 
@@ -768,6 +963,82 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
             "configure_serena.py --check detects drift (rc=1) -> tune -> clean (rc=0)",
             p_chk1.returncode == 1 and p_tune.returncode == 0 and p_chk2.returncode == 0,
             f"rc={p_chk1.returncode}->{p_tune.returncode}->{p_chk2.returncode}",
+        )
+
+        # v1.3.1: Indented YAML list + missing key handling in configure_serena.py
+        serena_ind = os.path.join(tmp_dir, "serena_indented.yml")
+        open(serena_ind, "w", encoding="utf-8").write(
+            "web_dashboard: true\n"
+            "default_modes:\n"
+            "  - interactive\n"
+            "  - editing\n"
+        )
+        pi_chk1 = subprocess.run([sys.executable, cs_py, "--config", serena_ind, "--check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pi_tune = subprocess.run([sys.executable, cs_py, "--config", serena_ind], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        pi_chk2 = subprocess.run([sys.executable, cs_py, "--config", serena_ind, "--check"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        ind_txt = open(serena_ind, "r", encoding="utf-8").read()
+        check(
+            "configure_serena.py handles 2-space lists & missing keys cleanly",
+            pi_chk1.returncode == 1 and pi_tune.returncode == 0 and pi_chk2.returncode == 0
+            and "interactive" not in ind_txt and "web_dashboard: false" in ind_txt,
+            f"rc={pi_chk1.returncode}->{pi_tune.returncode}->{pi_chk2.returncode}",
+        )
+
+    # v1.3.1: run_bounded.py streaming long-line truncation, non-overlapping HEAD/TAIL & OSError exit 127
+    overlap_cmd = f'"{sys.executable}" -c "for i in range(1, 51): print(f\'L{{i}}:\' + (\'Z\'*600 if i==1 else \'x\'*40))"'
+    p_ov = subprocess.run([sys.executable, RUN_BOUNDED, "--max-chars", "1500", "-c", overlap_cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out_ov = p_ov.stdout.decode("utf-8", errors="replace")
+    check(
+        "run_bounded.py truncates long lines & avoids HEAD/TAIL overlap",
+        p_ov.returncode == 0 and len(out_ov) <= 1500 and "[truncated]" in out_ov and out_ov.count("L2:") == 1,
+        f"len={len(out_ov)}",
+    )
+
+    p_enoent = subprocess.run([sys.executable, RUN_BOUNDED, "--", "__atg_nonexistent_binary_xyz__"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    check(
+        "run_bounded.py returns exit 127 on missing executable",
+        p_enoent.returncode == 127,
+        f"rc={p_enoent.returncode}",
+    )
+
+    # v1.3.1 (Issue #2): outline.py Python AST walks if/try/with + posonly/kwonly args, skips fallback on .txt
+    py_edge = os.path.join(tmp_dir, "ast_edge.py")
+    open(py_edge, "w", encoding="utf-8").write(
+        "if True:\n"
+        "    def guarded_fn(a, /, b, *, c=1):\n"
+        "        return a + b + c\n"
+    )
+    txt_edge = os.path.join(tmp_dir, "notes.txt")
+    open(txt_edge, "w", encoding="utf-8").write("class notes for Monday\nfunction of budget\n")
+    p_pye = subprocess.run([sys.executable, OUTLINE_PY, py_edge], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out_pye = p_pye.stdout.decode("utf-8", errors="replace")
+    p_txte = subprocess.run([sys.executable, OUTLINE_PY, txt_edge, "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    txte_ok = False
+    try:
+        txte_obj = json.loads(p_txte.stdout.decode("utf-8", errors="replace"))
+        txte_ok = txte_obj.get("total_symbols") == 0
+    except Exception:
+        txte_ok = False
+    check(
+        "outline.py Python AST walks if-blocks & posonly/kwonly args; skips code regex on .txt",
+        p_pye.returncode == 0 and "guarded_fn(a, /, b, *, c)" in out_pye and txte_ok,
+        out_pye.strip().splitlines()[-1] if out_pye.strip() else "",
+    )
+
+    # v1.3.1: statusline.py safely handles malformed/boolean numeric fields without crashing
+    if os.path.isfile(STATUSLINE_PY):
+        sl_bad = json.dumps({
+            "context_window": {"used_percentage": True, "current_usage": {"input_tokens": "bad", "cache_read_input_tokens": False}},
+            "context_tokens": 90000,
+            "idle_seconds": "oops",
+            "quota": {"primary": {"remaining_fraction": "nan_str"}},
+        }).encode("utf-8")
+        p_slb = subprocess.run([sys.executable, STATUSLINE_PY], input=sl_bad, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        slb_out = p_slb.stdout.decode("utf-8", errors="replace").strip()
+        check(
+            "statusline.py handles malformed/bool fields safely without crashing",
+            p_slb.returncode == 0 and "ctx:90k" in slb_out,
+            slb_out,
         )
 
 

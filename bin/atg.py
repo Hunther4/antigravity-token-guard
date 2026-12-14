@@ -22,15 +22,17 @@ import shutil
 import subprocess
 import sys
 
-ATG_VERSION = "1.3.0"
+ATG_VERSION = "1.3.1"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+from _common import FileLock, atomic_write_json, gemini_root
+
 
 def _gemini_root() -> str:
-    return os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
+    return gemini_root()
 
 
 def _extract_hook_python(hooks_dict: dict) -> str:
@@ -50,7 +52,7 @@ def _cmd_doctor(argv: list[str]) -> int:
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit machine-readable JSON")
     args = parser.parse_args(argv)
 
-    gemini_root = _gemini_root()
+    g_root = _gemini_root()
     checks: list[tuple[str, bool, str]] = []
 
     checks.append(("Python >= 3.10", sys.version_info >= (3, 10), sys.version.split()[0]))
@@ -58,6 +60,7 @@ def _cmd_doctor(argv: list[str]) -> int:
     for rel in (
         "GEMINI.md",
         os.path.join("config", "hooks.json"),
+        os.path.join("bin", "_common.py"),
         os.path.join("bin", "token_guard.py"),
         os.path.join("bin", "outline.py"),
         os.path.join("bin", "run_bounded.py"),
@@ -66,10 +69,10 @@ def _cmd_doctor(argv: list[str]) -> int:
         os.path.join("bin", "configure_serena.py"),
         os.path.join("antigravity-cli", "statusline.py"),
     ):
-        full = os.path.join(gemini_root, rel)
+        full = os.path.join(g_root, rel)
         checks.append((f"File: ~/.gemini/{rel.replace(os.sep, '/')}", os.path.isfile(full), "present" if os.path.isfile(full) else "MISSING"))
 
-    hooks_p = os.path.join(gemini_root, "config", "hooks.json")
+    hooks_p = os.path.join(g_root, "config", "hooks.json")
     if os.path.isfile(hooks_p):
         try:
             with open(hooks_p, "r", encoding="utf-8") as fh:
@@ -87,9 +90,9 @@ def _cmd_doctor(argv: list[str]) -> int:
         except Exception as exc:
             checks.append(("hooks.json valid JSON", False, str(exc)))
 
-    agy_names = ("agy.exe", "agy") if os.name == "nt" else ("agy", "agy.exe")
+    agy_names = ("agy.exe", "agy.cmd", "agy.bat", "agy") if os.name == "nt" else ("agy", "agy.exe")
     agy_path = next(
-        (os.path.join(gemini_root, "bin", n) for n in agy_names if os.path.isfile(os.path.join(gemini_root, "bin", n))),
+        (os.path.join(g_root, "bin", n) for n in agy_names if os.path.isfile(os.path.join(g_root, "bin", n))),
         None,
     ) or next((shutil.which(n) for n in agy_names if shutil.which(n)), None)
     checks.append(("Antigravity CLI (agy)", bool(agy_path), "detected" if agy_path else "not found (optional for hooks)"))
@@ -104,7 +107,7 @@ def _cmd_doctor(argv: list[str]) -> int:
     serena_cfg = os.path.expanduser("~/.serena/serena_config.yml")
     checks.append(("Serena config (~/.serena/serena_config.yml)", os.path.isfile(serena_cfg), "present" if os.path.isfile(serena_cfg) else "not initialized"))
 
-    tg_path = os.path.join(gemini_root, "bin", "token_guard.py")
+    tg_path = os.path.join(g_root, "bin", "token_guard.py")
     if os.path.isfile(tg_path):
         try:
             proc = subprocess.run(
@@ -118,6 +121,20 @@ def _cmd_doctor(argv: list[str]) -> int:
             checks.append(("token_guard.py fail-open smoke test", ok, f"rc={proc.returncode}"))
         except Exception as exc:
             checks.append(("token_guard.py fail-open smoke test", False, str(exc)))
+
+        try:
+            proc_pt = subprocess.run(
+                [sys.executable, tg_path],
+                input=b'{"hookEventName":"PreToolUse","toolCall":{"name":"read_file","args":{}}}',
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=5,
+            )
+            pt_out = json.loads(proc_pt.stdout.decode("utf-8", errors="replace") or "{}")
+            ok_pt = proc_pt.returncode == 0 and pt_out.get("decision") == "allow"
+            checks.append(("token_guard.py PreToolUse fail-open smoke test", ok_pt, f"rc={proc_pt.returncode}"))
+        except Exception as exc:
+            checks.append(("token_guard.py PreToolUse fail-open smoke test", False, str(exc)))
 
     failed = 0
     rows = []
@@ -152,41 +169,68 @@ def _cmd_doctor(argv: list[str]) -> int:
     return 0 if failed == 0 else 1
 
 
+def _load_json_dict(path: str) -> dict:
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            loaded = json.load(fh)
+        return loaded if isinstance(loaded, dict) else {}
+    except Exception:
+        return {}
+
+
 def _cmd_stats(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(prog="atg stats", description="Show live Token Guard hook telemetry")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     parser.add_argument("--reset", action="store_true", help="Reset accumulated hook telemetry counters")
     args = parser.parse_args(argv)
 
-    gemini_root = _gemini_root()
+    g_root = _gemini_root()
     state_path = (
         os.environ.get("ATG_STATE")
         or os.environ.get("TOKEN_GUARD_STATE")
-        or os.path.join(gemini_root, "cache", "token_guard_state.json")
+        or os.path.join(g_root, "cache", "token_guard_state.json")
     )
-    state = {}
-    if os.path.isfile(state_path):
-        try:
-            with open(state_path, "r", encoding="utf-8") as fh:
-                loaded = json.load(fh)
-            if isinstance(loaded, dict):
-                state = loaded
-        except Exception:
-            state = {}
+    cache_dir = os.path.dirname(os.path.abspath(state_path))
+    stats_path = (
+        os.environ.get("ATG_STATS")
+        or os.environ.get("TOKEN_GUARD_STATS")
+        or os.path.join(cache_dir, "token_guard_stats.json")
+    )
 
     if args.reset:
-        state["__stats__"] = {}
-        os.makedirs(os.path.dirname(state_path), exist_ok=True)
-        with open(state_path, "w", encoding="utf-8") as fh:
-            json.dump(state, fh)
+        with FileLock(stats_path + ".lock"):
+            atomic_write_json(stats_path, {})
+        if os.path.isfile(state_path):
+            with FileLock(state_path + ".lock"):
+                legacy = _load_json_dict(state_path)
+                if "__stats__" in legacy:
+                    legacy["__stats__"] = {}
+                    atomic_write_json(state_path, legacy)
         if args.as_json:
             print(json.dumps({"reset": True}))
         else:
             print("Token Guard telemetry counters reset.")
         return 0
 
-    raw_stats = state.get("__stats__") if isinstance(state.get("__stats__"), dict) else {}
-    tracked_convs = sum(1 for k in state.keys() if k != "__stats__")
+    raw_stats = _load_json_dict(stats_path)
+    legacy_state = _load_json_dict(state_path)
+    if not raw_stats and isinstance(legacy_state.get("__stats__"), dict):
+        raw_stats = legacy_state["__stats__"]
+
+    tracked_convs = 0
+    if os.path.isdir(cache_dir):
+        try:
+            tracked_convs = sum(
+                1 for name in os.listdir(cache_dir)
+                if name.startswith("conv_") and name.endswith(".json")
+            )
+        except OSError:
+            tracked_convs = 0
+    if tracked_convs == 0 and legacy_state:
+        tracked_convs = sum(1 for k in legacy_state.keys() if k != "__stats__")
+
     lines_saved = int(raw_stats.get("lines_saved_est") or 0)
     bytes_saved = int(raw_stats.get("bytes_saved_est") or 0)
     est_tokens_saved = (lines_saved * 12) + (bytes_saved // 4)
@@ -197,6 +241,7 @@ def _cmd_stats(argv: list[str]) -> int:
         "reads_capped": int(raw_stats.get("reads_capped") or 0),
         "dup_reads_blocked": int(raw_stats.get("dup_reads_blocked") or 0),
         "single_line_blocked": int(raw_stats.get("single_line_blocked") or 0),
+        "noise_reads_blocked": int(raw_stats.get("noise_reads_blocked") or 0),
         "commands_bounded": int(raw_stats.get("commands_bounded") or 0),
         "dup_searches_blocked": int(raw_stats.get("dup_searches_blocked") or 0),
         "board_capped": int(raw_stats.get("board_capped") or 0),
@@ -222,6 +267,7 @@ def _cmd_stats(argv: list[str]) -> int:
     print(f"  Oversized reads capped: {summary['reads_capped']}")
     print(f"  Duplicate reads caught: {summary['dup_reads_blocked']}")
     print(f"  Single-line spills    : {summary['single_line_blocked']}")
+    print(f"  High-noise reads guard: {summary['noise_reads_blocked']}")
     print(f"  Noisy cmds auto-bound : {summary['commands_bounded']}")
     print(f"  Duplicate searches    : {summary['dup_searches_blocked']}")
     print(f"  Board reads bounded   : {summary['board_capped']}")
@@ -259,19 +305,22 @@ def _cmd_config(argv: list[str]) -> int:
         ("ATG_PREFIX_GUARD_CTX", ("ATG_PREFIX_GUARD_CTX", "TOKEN_GUARD_PREFIX_PROTECT_TOKENS"), tg.PREFIX_PROTECT_TOKENS, 80000),
         ("ATG_AUTO_WRAP_COMMANDS", ("ATG_AUTO_WRAP_COMMANDS", "TOKEN_GUARD_AUTO_WRAP_COMMANDS"), tg.AUTO_WRAP_COMMANDS, True),
     ]
-    thresholds = {
-        primary: {
+    thresholds = {}
+    for primary, aliases, val, default in env_specs:
+        active = next((a for a in aliases if (os.environ.get(a) or "").strip() != ""), None)
+        thresholds[primary] = {
             "value": val,
             "default": default,
             "aliases": list(aliases),
-            "overridden": any(a in os.environ for a in aliases),
+            "active_env": active,
+            "overridden": active is not None,
         }
-        for primary, aliases, val, default in env_specs
-    }
     payload = {
         "version": ATG_VERSION,
         "gemini_home": _gemini_root(),
+        "cache_dir": tg.CACHE_DIR,
         "state_path": tg.STATE_PATH,
+        "stats_path": tg.STATS_PATH,
         "soft_ui_thresholds": list(tg.SOFT_UI_THRESHOLDS),
         "model_thresholds": list(tg.MODEL_THRESHOLDS),
         "media_passthrough_extensions": len(tg.SKIP_MEDIA_BINARY_EXTS),
@@ -284,13 +333,14 @@ def _cmd_config(argv: list[str]) -> int:
 
     print(f"=== Antigravity Token Guard Effective Config (v{ATG_VERSION}) ===")
     print(f"  GEMINI_HOME           : {payload['gemini_home']}")
-    print(f"  State cache           : {payload['state_path']}")
+    print(f"  Cache dir             : {payload['cache_dir']}")
+    print(f"  Stats path            : {payload['stats_path']}")
     print(f"  Soft UI alerts        : {payload['soft_ui_thresholds']} (0 model tok)")
     print(f"  Model warnings        : {payload['model_thresholds']}")
     print(f"  Vision/binary bypass  : {payload['media_passthrough_extensions']} extensions")
     print("\nThresholds (override via ATG_* or legacy TOKEN_GUARD_* env vars):")
     for k, info in thresholds.items():
-        tag = " [env]" if info["overridden"] else ""
+        tag = f" [env:{info['active_env']}]" if info["overridden"] else ""
         print(f"  {k:30s} = {info['value']}{tag}")
     return 0
 

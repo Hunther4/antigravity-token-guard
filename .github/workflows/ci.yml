@@ -53,12 +53,11 @@ jobs:
               st = json.loads(subprocess.check_output([sys.executable, atg, "stats", "--json"], env=env))
               assert "est_tokens_saved" in st, st
 
-              # Verify platform-appropriate hook runner & timestamped backup
+              # Verify absolute hook runner & timestamped backup
               with open(os.path.join(tmp, "config", "hooks.json"), "r", encoding="utf-8") as fh:
                   inst_hooks = json.load(fh)
               hook_cmd = inst_hooks["token-guard"]["PreInvocation"][0]["command"]
-              if os.name != "nt":
-                  assert not hook_cmd.startswith("python "), f"Expected python3/executable on POSIX, got: {hook_cmd}"
+              assert os.path.abspath(sys.executable) in hook_cmd, f"Expected absolute python path, got: {hook_cmd}"
               assert any(f.startswith("GEMINI.md.bak.") for f in os.listdir(tmp)), os.listdir(tmp)
 
               # Verify clean uninstall & restoration
@@ -69,5 +68,6 @@ jobs:
               with open(os.path.join(tmp, "GEMINI.md"), "r", encoding="utf-8") as fh:
                   assert fh.read().strip() == "# custom user rules"
               assert not os.path.isfile(os.path.join(tmp, "bin", "token_guard.py"))
+              assert not os.path.isfile(os.path.join(tmp, "bin", "_common.py"))
           finally:
               shutil.rmtree(tmp, ignore_errors=True)

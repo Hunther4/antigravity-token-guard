@@ -1,14 +1,14 @@
 """Cross-platform installer & uninstaller for the Antigravity Token-Saving Pipeline (Windows, macOS, Linux).
 
 Installs into `~/.gemini/` (or `$GEMINI_HOME`):
-  - `GEMINI.md` (backs up existing file to `GEMINI.md.bak` if different)
-  - `bin/{atg,token_guard,outline,run_bounded,token_report,idle_compact,configure_serena,test_level2_suite}.py`
+  - `GEMINI.md` (backs up existing file to `GEMINI.md.bak.<timestamp>` if different)
+  - `bin/{_common,atg,token_guard,outline,run_bounded,token_report,idle_compact,configure_serena,test_level2_suite}.py`
   - `antigravity-cli/statusline.py`
-  - Merges `token-guard` into `config/hooks.json` without clobbering user hooks
+  - Merges `token-guard` into `config/hooks.json` with absolute interpreter + hook paths without clobbering user hooks
   - Optionally configures `antigravity-cli/settings.json` statusLine
   - Optionally tunes `~/.serena/serena_config.yml` (`--configure-serena`)
   - Optionally registers a silent background idle-compact schedule (`--schedule`)
-  - Supports `--uninstall` to cleanly remove hooks, scripts, and restore `GEMINI.md.bak`
+  - Supports `--uninstall` to cleanly remove hooks, scripts, scheduled task, and restore `GEMINI.md.bak*`
 """
 
 import argparse
@@ -22,8 +22,14 @@ import subprocess
 import sys
 
 REPO_ROOT = os.path.dirname(os.path.abspath(__file__))
+BIN_DIR_SRC = os.path.join(REPO_ROOT, "bin")
+if BIN_DIR_SRC not in sys.path:
+    sys.path.insert(0, BIN_DIR_SRC)
+
+from _common import atomic_write_json
 
 BIN_SCRIPTS = (
+    "_common.py",
     "atg.py",
     "token_guard.py",
     "outline.py",
@@ -40,14 +46,8 @@ def _backup_path(dst: str) -> str:
     return f"{dst}.bak.{ts}"
 
 
-def _portable_python_cmd() -> str:
-    if os.name == "nt":
-        return "python"
-    if shutil.which("python3"):
-        return "python3"
-    if shutil.which("python"):
-        return "python"
-    return f'"{sys.executable}"'
+def _quoted_python_exe() -> str:
+    return f'"{os.path.abspath(sys.executable)}"'
 
 
 def _copy_file(src: str, dst: str, backup: bool = False) -> None:
@@ -62,22 +62,24 @@ def _copy_file(src: str, dst: str, backup: bool = False) -> None:
     shutil.copy2(src, dst)
 
 
-def _localize_hook_commands(hook_group: dict, py_cmd: str) -> dict:
-    """Replace leading `python ` in hook commands with the platform's runnable interpreter."""
+def _localize_hook_commands(hook_group: dict, gemini_root: str) -> dict:
+    """Resolve hook commands to absolute Python executable and absolute token_guard.py path."""
     data = json.loads(json.dumps(hook_group))
+    tg_abs = os.path.abspath(os.path.join(gemini_root, "bin", "token_guard.py"))
+    resolved_cmd = f'{_quoted_python_exe()} "{tg_abs}"'
     for entry in data.get("PreInvocation", []):
-        if isinstance(entry, dict) and str(entry.get("command") or "").startswith("python "):
-            entry["command"] = f"{py_cmd} " + entry["command"][len("python "):]
+        if isinstance(entry, dict) and "token_guard.py" in str(entry.get("command") or ""):
+            entry["command"] = resolved_cmd
     for group in data.get("PreToolUse", []):
         if not isinstance(group, dict):
             continue
         for entry in group.get("hooks", []):
-            if isinstance(entry, dict) and str(entry.get("command") or "").startswith("python "):
-                entry["command"] = f"{py_cmd} " + entry["command"][len("python "):]
+            if isinstance(entry, dict) and "token_guard.py" in str(entry.get("command") or ""):
+                entry["command"] = resolved_cmd
     return data
 
 
-def _merge_hooks(hooks_src: str, hooks_dst: str) -> None:
+def _merge_hooks(hooks_src: str, hooks_dst: str, gemini_root: str) -> None:
     os.makedirs(os.path.dirname(hooks_dst), exist_ok=True)
     with open(hooks_src, "r", encoding="utf-8") as fh:
         new_hooks = json.load(fh)
@@ -92,11 +94,8 @@ def _merge_hooks(hooks_src: str, hooks_dst: str) -> None:
             existing = {}
     else:
         existing = {}
-    py_cmd = _portable_python_cmd()
-    existing["token-guard"] = _localize_hook_commands(new_hooks["token-guard"], py_cmd)
-    with open(hooks_dst, "w", encoding="utf-8") as fh:
-        json.dump(existing, fh, indent=2)
-        fh.write("\n")
+    existing["token-guard"] = _localize_hook_commands(new_hooks["token-guard"], gemini_root)
+    atomic_write_json(hooks_dst, existing, indent=2)
 
 
 def _configure_statusline(gemini_root: str) -> None:
@@ -112,17 +111,8 @@ def _configure_statusline(gemini_root: str) -> None:
         except Exception:
             shutil.copy2(settings_path, _backup_path(settings_path))
 
-    default_root = os.path.abspath(os.path.join(os.path.expanduser("~"), ".gemini"))
-    is_default = os.path.normcase(os.path.abspath(gemini_root)) == os.path.normcase(default_root)
-    py_cmd = _portable_python_cmd()
-    if is_default:
-        if os.name == "nt":
-            cmd = 'python "%USERPROFILE%\\.gemini\\antigravity-cli\\statusline.py"'
-        else:
-            cmd = f'{py_cmd} "$HOME/.gemini/antigravity-cli/statusline.py"'
-    else:
-        sl_path = os.path.join(os.path.abspath(gemini_root), "antigravity-cli", "statusline.py")
-        cmd = f'{py_cmd} "{sl_path}"'
+    sl_path = os.path.abspath(os.path.join(gemini_root, "antigravity-cli", "statusline.py"))
+    cmd = f'{_quoted_python_exe()} "{sl_path}"'
 
     data["statusLine"] = {
         "type": "command",
@@ -130,9 +120,7 @@ def _configure_statusline(gemini_root: str) -> None:
         "enabled": True,
         "stack_with_default": True,
     }
-    with open(settings_path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, indent=2)
-        fh.write("\n")
+    atomic_write_json(settings_path, data, indent=2)
 
 
 def _install_schedule(gemini_root: str) -> None:
@@ -150,7 +138,7 @@ def _install_schedule(gemini_root: str) -> None:
         out = proc.stdout.decode("utf-8", errors="replace").strip()
         print(f"Windows Scheduled Task setup (rc={proc.returncode}): {out}")
     else:
-        py = shutil.which("python3") or sys.executable
+        py = os.path.abspath(sys.executable)
         cron_line = f'*/15 * * * * "{py}" "{script}" >/dev/null 2>&1'
         print("Add this line to your crontab (`crontab -e`) for silent 15-minute idle compaction:")
         print(f"  {cron_line}")
@@ -178,9 +166,7 @@ def _uninstall(gemini_root: str) -> int:
                 existing = json.load(fh)
             if isinstance(existing, dict) and "token-guard" in existing:
                 existing.pop("token-guard", None)
-                with open(hooks_p, "w", encoding="utf-8") as fh:
-                    json.dump(existing, fh, indent=2)
-                    fh.write("\n")
+                atomic_write_json(hooks_p, existing, indent=2)
                 print("Removed token-guard entry from config/hooks.json (other hooks preserved).")
         except Exception as exc:
             print(f"Warning: could not update {hooks_p}: {exc}", file=sys.stderr)
@@ -196,12 +182,22 @@ def _uninstall(gemini_root: str) -> int:
                 and "statusline.py" in str(sdata["statusLine"].get("command") or "")
             ):
                 sdata.pop("statusLine", None)
-                with open(settings_p, "w", encoding="utf-8") as fh:
-                    json.dump(sdata, fh, indent=2)
-                    fh.write("\n")
+                atomic_write_json(settings_p, sdata, indent=2)
                 print("Removed Token Guard statusLine from antigravity-cli/settings.json.")
         except Exception as exc:
             print(f"Warning: could not update {settings_p}: {exc}", file=sys.stderr)
+
+    if os.name == "nt":
+        try:
+            proc = subprocess.run(
+                ["schtasks", "/Delete", "/TN", "AntigravityIdleCompact", "/F"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+            )
+            if proc.returncode == 0:
+                print("Removed Windows Scheduled Task AntigravityIdleCompact.")
+        except OSError:
+            pass
 
     gem_md = os.path.join(gemini_root, "GEMINI.md")
     bak_candidates = sorted(
@@ -251,6 +247,7 @@ def main() -> int:
     _merge_hooks(
         os.path.join(REPO_ROOT, "config", "hooks.json"),
         os.path.join(target, "config", "hooks.json"),
+        target,
     )
 
     if not args.no_statusline:
@@ -269,6 +266,11 @@ def main() -> int:
         atg = os.path.join(target, "bin", "atg.py")
         env = os.environ.copy()
         env["GEMINI_HOME"] = target
+        cache_dir = os.path.join(target, "cache")
+        env["TOKEN_GUARD_STATE"] = os.path.join(cache_dir, "token_guard_state.json")
+        env["TOKEN_GUARD_STATS"] = os.path.join(cache_dir, "token_guard_stats.json")
+        env["ATG_STATE"] = env["TOKEN_GUARD_STATE"]
+        env["ATG_STATS"] = env["TOKEN_GUARD_STATS"]
         rc_doc = subprocess.run([sys.executable, atg, "doctor"], env=env).returncode
         rc_tst = subprocess.run([sys.executable, atg, "test"], env=env).returncode
         if rc_doc != 0 or rc_tst != 0:

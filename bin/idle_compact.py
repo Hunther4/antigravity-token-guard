@@ -22,12 +22,17 @@ import subprocess
 import sys
 import time
 
-GEMINI_ROOT = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+from _common import SURFACE_DIRS, atomic_write_json, gemini_root
+
+GEMINI_ROOT = gemini_root()
 LOG_PATH = os.path.join(GEMINI_ROOT, "logs", "idle_compact.log")
 LOCK_PATH = os.path.join(GEMINI_ROOT, "cache", "idle_compact.lock")
 STATE_PATH = os.path.join(GEMINI_ROOT, "cache", "idle_compact_state.json")
 MAX_LOG_BYTES = 200_000
-SURFACES = ("antigravity", "antigravity-cli", "antigravity-ide", "antigravity-acp")
 
 UUID_LINE_RE = re.compile(r"^\s*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b")
 
@@ -95,18 +100,7 @@ def _load_cooldowns() -> dict[str, dict]:
 
 
 def _save_cooldowns(cooldowns: dict[str, dict]) -> None:
-    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-    tmp = f"{STATE_PATH}.{os.getpid()}.tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as fh:
-            json.dump({"cooldowns": cooldowns}, fh, indent=2)
-        os.replace(tmp, STATE_PATH)
-    finally:
-        if os.path.exists(tmp):
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+    atomic_write_json(STATE_PATH, {"cooldowns": cooldowns}, indent=2)
 
 
 def _active_cooldowns(cooldowns: dict[str, dict], now: float | None = None) -> dict[str, dict]:
@@ -131,7 +125,7 @@ def _parse_matched_ids(dry_run_output: str) -> list[str]:
 
 def _find_agy_binary() -> str | None:
     bin_dir = os.path.join(GEMINI_ROOT, "bin")
-    names = ("agy.exe", "agy") if os.name == "nt" else ("agy", "agy.exe")
+    names = ("agy.exe", "agy.cmd", "agy.bat", "agy") if os.name == "nt" else ("agy", "agy.exe")
     for name in names:
         candidate = os.path.join(bin_dir, name)
         if os.path.isfile(candidate):
@@ -145,12 +139,24 @@ def _find_agy_binary() -> str | None:
 
 def _append_log(msg: str) -> None:
     os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-    if os.path.isfile(LOG_PATH) and os.path.getsize(LOG_PATH) > MAX_LOG_BYTES:
-        with open(LOG_PATH, "rb") as fh:
-            fh.seek(-MAX_LOG_BYTES // 2, os.SEEK_END)
-            tail = fh.read()
-        with open(LOG_PATH, "wb") as fh:
-            fh.write(tail)
+    try:
+        if os.path.isfile(LOG_PATH) and os.path.getsize(LOG_PATH) > MAX_LOG_BYTES:
+            with open(LOG_PATH, "rb") as fh:
+                fh.seek(-MAX_LOG_BYTES // 2, os.SEEK_END)
+                tail = fh.read()
+            nl = tail.find(b"\n")
+            if nl != -1 and nl + 1 < len(tail):
+                tail = tail[nl + 1 :]
+            else:
+                # Avoid splitting a multi-byte UTF-8 sequence if no newline was found
+                idx = 0
+                while idx < len(tail) and (tail[idx] & 0xC0) == 0x80:
+                    idx += 1
+                tail = tail[idx:]
+            with open(LOG_PATH, "wb") as fh:
+                fh.write(tail)
+    except OSError:
+        pass
     ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     with open(LOG_PATH, "a", encoding="utf-8", errors="replace") as fh:
         fh.write(f"[{ts}] {msg}\n")
@@ -162,23 +168,27 @@ def _inspect_backups(max_age_days: int = 7) -> dict:
     total_bytes = 0
     stale_files = 0
     stale_bytes = 0
-    for surf in SURFACES:
+    for surf in SURFACE_DIRS:
         backup_dir = os.path.join(GEMINI_ROOT, surf, "conversations_precompact")
         if not os.path.isdir(backup_dir):
             continue
         try:
-            for name in os.listdir(backup_dir):
-                path = os.path.join(backup_dir, name)
+            names = os.listdir(backup_dir)
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(backup_dir, name)
+            try:
                 if not os.path.isfile(path):
                     continue
                 st = os.stat(path)
-                total_files += 1
-                total_bytes += st.st_size
-                if max_age_days > 0 and st.st_mtime < cutoff:
-                    stale_files += 1
-                    stale_bytes += st.st_size
-        except OSError:
-            continue
+            except OSError:
+                continue
+            total_files += 1
+            total_bytes += st.st_size
+            if max_age_days > 0 and st.st_mtime < cutoff:
+                stale_files += 1
+                stale_bytes += st.st_size
     return {
         "total_files": total_files,
         "total_mb": round(total_bytes / (1024 * 1024), 2),
@@ -195,23 +205,27 @@ def _prune_stale_backups(max_age_days: int, dry_run: bool = False) -> tuple[int,
     cutoff = datetime.now(timezone.utc).timestamp() - (max_age_days * 86400)
     removed_files = 0
     reclaimed_bytes = 0
-    for surf in SURFACES:
+    for surf in SURFACE_DIRS:
         backup_dir = os.path.join(GEMINI_ROOT, surf, "conversations_precompact")
         if not os.path.isdir(backup_dir):
             continue
         try:
-            for name in os.listdir(backup_dir):
-                path = os.path.join(backup_dir, name)
+            names = os.listdir(backup_dir)
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(backup_dir, name)
+            try:
                 if not os.path.isfile(path):
                     continue
                 st = os.stat(path)
                 if st.st_mtime < cutoff:
-                    removed_files += 1
-                    reclaimed_bytes += st.st_size
                     if not dry_run:
                         os.remove(path)
-        except OSError:
-            continue
+                    removed_files += 1
+                    reclaimed_bytes += st.st_size
+            except OSError:
+                continue
     return removed_files, reclaimed_bytes
 
 
@@ -230,7 +244,7 @@ def _run_agy(cmd: list[str], timeout_s: int) -> subprocess.CompletedProcess:
     kwargs: dict = {
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
-        "timeout": max(30, timeout_s),
+        "timeout": max(1, timeout_s),
     }
     if os.name == "nt":
         kwargs["creationflags"] = (
@@ -317,7 +331,7 @@ def main() -> int:
 
         # Probe eligible conversations first so cooled-down giant chats never block other threads
         try:
-            probe = _run_agy([agy_bin, "conversations", "compact", "--dry-run"], timeout_s=min(args.timeout, 120))
+            probe = _run_agy([agy_bin, "conversations", "compact", "--dry-run"], timeout_s=min(max(1, args.timeout), 120))
             probe_out = probe.stdout.decode("utf-8", errors="replace").strip()
         except Exception as exc:
             _append_log(f"EXCEPTION during dry-run probe: {exc}")
@@ -337,6 +351,9 @@ def main() -> int:
             return probe.returncode
 
         if not matched_ids:
+            if probe.returncode != 0:
+                summary = " | ".join(line.strip() for line in probe_out.splitlines()[:4]) or "(no output)"
+                _append_log(f"probe exit={probe.returncode} {summary}")
             return probe.returncode
 
         if not eligible_ids:
@@ -348,7 +365,7 @@ def main() -> int:
             try:
                 proc = _run_agy([agy_bin, "conversations", "compact", "--yes", cid], timeout_s=args.timeout)
                 out = proc.stdout.decode("utf-8", errors="replace").strip()
-                summary = " | ".join(line.strip() for line in out.splitlines()[:4])
+                summary = " | ".join(line.strip() for line in out.splitlines()[:4]) or "(no output)"
                 if proc.returncode != 0:
                     overall_rc = proc.returncode
                     if args.cooldown_hours > 0:
@@ -357,7 +374,7 @@ def main() -> int:
                             "reason": f"exit={proc.returncode}",
                         }
                         _save_cooldowns(cooldowns)
-                if out:
+                if out or proc.returncode != 0:
                     _append_log(f"id={cid[:8]} exit={proc.returncode} {summary}")
             except subprocess.TimeoutExpired:
                 overall_rc = 1

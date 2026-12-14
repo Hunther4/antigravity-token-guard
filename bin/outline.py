@@ -1,7 +1,7 @@
 """Fast [start-end] symbol & structure outliner to map large files in ~150 tokens instead of full reads.
 
 Supports:
-  - Python (.py): AST with exact start-end lines
+  - Python (.py): AST with exact start-end lines (walks top-level if/try/with blocks, includes posonly/kwonly args)
   - Rust (.rs): brace-depth & impl-block aware symbol spans
   - TS / TSX / JS / JSX / Go: brace-depth aware symbol spans
   - C / C++ / C# / Java / Kotlin (.c/.h/.cpp/.hpp/.cc/.cs/.java/.kt): brace-depth symbol spans
@@ -24,11 +24,17 @@ import re
 import sys
 
 
-def _strip_comments_and_strings(line: str, in_block_comment: bool) -> tuple[str, bool]:
-    """Strip // and /* */ comments and quoted strings for accurate brace counting."""
+def _strip_comments_and_strings(
+    line: str,
+    in_block_comment: bool,
+    single_quote_strings: bool = False,
+    hash_comments: bool = False,
+) -> tuple[str, bool]:
+    """Strip //, /* */, optional # comments and quoted strings for accurate brace counting."""
     out: list[str] = []
     i = 0
     n = len(line)
+    quotes = ('"', "`", "'") if single_quote_strings else ('"', "`")
     while i < n:
         if in_block_comment:
             end = line.find("*/", i)
@@ -45,7 +51,9 @@ def _strip_comments_and_strings(line: str, in_block_comment: bool) -> tuple[str,
             in_block_comment = True
             i += 2
             continue
-        if ch in ('"', "`"):
+        if hash_comments and ch == "#":
+            break
+        if ch in quotes:
             quote = ch
             i += 1
             while i < n:
@@ -69,21 +77,56 @@ def _strip_comments_and_strings(line: str, in_block_comment: bool) -> tuple[str,
     return "".join(out), in_block_comment
 
 
+def _format_py_args(fn_args: ast.arguments) -> str:
+    parts: list[str] = []
+    posonly = getattr(fn_args, "posonlyargs", [])
+    if posonly:
+        parts.extend(a.arg for a in posonly)
+        parts.append("/")
+    parts.extend(a.arg for a in fn_args.args)
+    if fn_args.vararg is not None:
+        parts.append(f"*{fn_args.vararg.arg}")
+    elif fn_args.kwonlyargs:
+        parts.append("*")
+    parts.extend(a.arg for a in fn_args.kwonlyargs)
+    if fn_args.kwarg is not None:
+        parts.append(f"**{fn_args.kwarg.arg}")
+    return ", ".join(parts)
+
+
 def outline_python(src: str) -> list[str]:
     tree = ast.parse(src)
     lines: list[str] = []
 
     def visit(node: ast.AST, indent: int = 0) -> None:
         pad = "  " * indent
-        end = getattr(node, "end_lineno", node.lineno)
+        end = getattr(node, "end_lineno", getattr(node, "lineno", 1))
         if isinstance(node, ast.ClassDef):
             lines.append(f"L{node.lineno}-L{end}: {pad}class {node.name}")
             for child in node.body:
                 visit(child, indent + 1)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             prefix = "async def" if isinstance(node, ast.AsyncFunctionDef) else "def"
-            args = [a.arg for a in node.args.args]
-            lines.append(f"L{node.lineno}-L{end}: {pad}{prefix} {node.name}({', '.join(args)})")
+            sig_args = _format_py_args(node.args)
+            lines.append(f"L{node.lineno}-L{end}: {pad}{prefix} {node.name}({sig_args})")
+        elif isinstance(node, ast.If):
+            for child in node.body:
+                visit(child, indent)
+            for child in node.orelse:
+                visit(child, indent)
+        elif isinstance(node, ast.Try):
+            for child in node.body:
+                visit(child, indent)
+            for handler in node.handlers:
+                for child in handler.body:
+                    visit(child, indent)
+            for child in node.orelse:
+                visit(child, indent)
+            for child in node.finalbody:
+                visit(child, indent)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for child in node.body:
+                visit(child, indent)
 
     for item in tree.body:
         visit(item)
@@ -119,8 +162,19 @@ SQL_DECL_RE = re.compile(
     re.IGNORECASE,
 )
 
+NON_CODE_FALLBACK_SKIP_EXTS = frozenset({
+    ".txt", ".md", ".rst", ".csv", ".tsv", ".json", ".jsonl",
+    ".yml", ".yaml", ".toml", ".ini", ".cfg", ".diff", ".patch", ".log",
+})
 
-def _outline_brace_lang(lines: list[str], decl_re: re.Pattern, track_impl: bool = False) -> list[str]:
+
+def _outline_brace_lang(
+    lines: list[str],
+    decl_re: re.Pattern,
+    track_impl: bool = False,
+    single_quote_strings: bool = False,
+    hash_comments: bool = False,
+) -> list[str]:
     results: list[tuple[int, int, str]] = []
     open_blocks: list[tuple[int, int, str, bool, int]] = []
     pending: tuple[int, str, bool] | None = None
@@ -128,7 +182,12 @@ def _outline_brace_lang(lines: list[str], decl_re: re.Pattern, track_impl: bool 
     in_block_comment = False
 
     for idx, raw in enumerate(lines, 1):
-        clean, in_block_comment = _strip_comments_and_strings(raw, in_block_comment)
+        clean, in_block_comment = _strip_comments_and_strings(
+            raw,
+            in_block_comment,
+            single_quote_strings=single_quote_strings,
+            hash_comments=hash_comments,
+        )
         m = decl_re.match(raw)
         if m and not raw.lstrip().startswith(("//", "#")):
             sig = " ".join(raw.strip().split())
@@ -343,7 +402,10 @@ def _build_outline_record(path: str, max_items: int = 120, filter_substr: str = 
         src = fh.read()
     lines = src.splitlines()
     total_lines = len(lines)
-    size_kb = len(src.encode("utf-8", errors="ignore")) / 1024.0
+    try:
+        size_kb = os.path.getsize(path) / 1024.0
+    except OSError:
+        size_kb = len(src.encode("utf-8", errors="ignore")) / 1024.0
     ext = os.path.splitext(path)[1].lower()
     items: list[str] = []
 
@@ -355,13 +417,15 @@ def _build_outline_record(path: str, max_items: int = 120, filter_substr: str = 
     elif ext == ".rs":
         items = _outline_brace_lang(lines, RUST_DECL_RE, track_impl=True)
     elif ext in (".ts", ".tsx", ".js", ".jsx"):
-        items = _outline_brace_lang(lines, JS_TS_DECL_RE, track_impl=False)
+        items = _outline_brace_lang(lines, JS_TS_DECL_RE, track_impl=False, single_quote_strings=True)
     elif ext == ".go":
         items = _outline_brace_lang(lines, GO_DECL_RE, track_impl=False)
     elif ext in (".c", ".h", ".cpp", ".hpp", ".cc", ".cs", ".java", ".kt"):
         items = _outline_brace_lang(lines, C_LIKE_DECL_RE, track_impl=False)
     elif ext in (".sh", ".bash", ".zsh", ".ps1", ".psm1"):
-        items = _outline_brace_lang(lines, SHELL_DECL_RE, track_impl=False)
+        items = _outline_brace_lang(
+            lines, SHELL_DECL_RE, track_impl=False, single_quote_strings=True, hash_comments=True
+        )
     elif ext == ".sql":
         items = outline_sql(lines)
     elif ext == ".md":
@@ -379,7 +443,7 @@ def _build_outline_record(path: str, max_items: int = 120, filter_substr: str = 
     elif ext == ".log":
         items = outline_log(lines)
 
-    if not items:
+    if not items and ext not in NON_CODE_FALLBACK_SKIP_EXTS:
         pat = re.compile(r"^\s*(?:class|def|fn|func|function|interface|struct|export)\b.*")
         for idx, line in enumerate(lines, 1):
             if pat.match(line):
@@ -390,6 +454,7 @@ def _build_outline_record(path: str, max_items: int = 120, filter_substr: str = 
         needle = filter_substr.lower()
         items = [it for it in items if needle in it.lower()]
 
+    max_items = max(0, max_items)
     return {
         "path": path,
         "total_lines": total_lines,
