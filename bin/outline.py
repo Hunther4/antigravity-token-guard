@@ -5,13 +5,15 @@ Supports:
   - Rust (.rs): brace-depth & impl-block aware symbol spans
   - TS / TSX / JS / JSX / Go: brace-depth aware symbol spans
   - C / C++ / C# / Java / Kotlin (.c/.h/.cpp/.hpp/.cc/.cs/.java/.kt): brace-depth symbol spans
+  - Shell & PowerShell (.sh/.bash/.zsh/.ps1/.psm1): function & section spans
+  - SQL (.sql): CREATE TABLE/VIEW/INDEX/FUNCTION/PROCEDURE/TRIGGER spans
   - JSON (.json): top-level key line spans, type/count, and byte size
   - JSONL (.jsonl): line count, byte size, first/last record schema & keys
   - YAML (.yml/.yaml) & TOML (.toml): top-level section/key spans
   - Diff / Patch (.diff/.patch): per-file [Lstart-Lend] hunks with +added/-removed counts
   - Logs (.log): error/warning/panic cluster line numbers & summary
   - Markdown (.md): heading #..### section spans
-  - Optional --filter <substr>, --max <N>, and --json
+  - Multi-file support, --filter <substr>, --max <N>, and --json
 """
 
 import argparse
@@ -107,6 +109,16 @@ C_LIKE_DECL_RE = re.compile(
     r"(?:(class\s+\w+)|(struct\s+\w+)|(interface\s+\w+)|(enum\s+\w+)|(namespace\s+[\w:]+)|([\w:<>*&]+\s+\w+\s*\([^;)]*\)\s*(?:const\s*)?(?:\{|$)))"
 )
 
+SHELL_DECL_RE = re.compile(
+    r"^\s*(?:(function\s+[A-Za-z_][\w-]*\s*(?:\([^)]*\))?)|([A-Za-z_][\w-]*\s*\(\s*\)\s*\{))"
+)
+
+SQL_DECL_RE = re.compile(
+    r"^\s*CREATE\s+(?:OR\s+REPLACE\s+)?(?:TEMP(?:ORARY)?\s+|UNIQUE\s+|MATERIALIZED\s+)?"
+    r"(TABLE|VIEW|INDEX|FUNCTION|PROCEDURE|TRIGGER|SCHEMA|TYPE)\s+(?:IF\s+NOT\s+EXISTS\s+)?([^\s(;]+)",
+    re.IGNORECASE,
+)
+
 
 def _outline_brace_lang(lines: list[str], decl_re: re.Pattern, track_impl: bool = False) -> list[str]:
     results: list[tuple[int, int, str]] = []
@@ -118,7 +130,7 @@ def _outline_brace_lang(lines: list[str], decl_re: re.Pattern, track_impl: bool 
     for idx, raw in enumerate(lines, 1):
         clean, in_block_comment = _strip_comments_and_strings(raw, in_block_comment)
         m = decl_re.match(raw)
-        if m and not raw.lstrip().startswith("//"):
+        if m and not raw.lstrip().startswith(("//", "#")):
             sig = " ".join(raw.strip().split())
             sig = re.sub(r"\s*\{.*$", "", sig)[:95]
             is_impl = track_impl and bool(m.group(1))
@@ -153,6 +165,28 @@ def _outline_brace_lang(lines: list[str], decl_re: re.Pattern, track_impl: bool 
         results[r_idx] = (b_start, total, b_label)
 
     return [f"L{s}-L{e}: {lbl}" for s, e, lbl in results]
+
+
+def outline_sql(lines: list[str]) -> list[str]:
+    entries: list[tuple[int, str]] = []
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if not stripped or stripped.startswith("--"):
+            continue
+        m = SQL_DECL_RE.match(line)
+        if m:
+            entries.append((idx, f"CREATE {m.group(1).upper()} {m.group(2)}"))
+    out: list[str] = []
+    total = len(lines)
+    for i, (start, label) in enumerate(entries):
+        end = (entries[i + 1][0] - 1) if i + 1 < len(entries) else total
+        # Shrink end to the semicolon terminating the statement when possible
+        for k in range(start - 1, end):
+            if ";" in lines[k]:
+                end = k + 1
+                break
+        out.append(f"L{start}-L{end}: {label}")
+    return out
 
 
 def outline_markdown(lines: list[str]) -> list[str]:
@@ -301,10 +335,10 @@ def outline_log(lines: list[str]) -> list[str]:
     return out
 
 
-def outline_file(path: str, max_items: int = 120, filter_substr: str = "", as_json: bool = False) -> int:
+def _build_outline_record(path: str, max_items: int = 120, filter_substr: str = "") -> dict | None:
     if not os.path.isfile(path):
         print(f"File not found: {path}", file=sys.stderr)
-        return 1
+        return None
     with open(path, "r", encoding="utf-8", errors="replace") as fh:
         src = fh.read()
     lines = src.splitlines()
@@ -326,6 +360,10 @@ def outline_file(path: str, max_items: int = 120, filter_substr: str = "", as_js
         items = _outline_brace_lang(lines, GO_DECL_RE, track_impl=False)
     elif ext in (".c", ".h", ".cpp", ".hpp", ".cc", ".cs", ".java", ".kt"):
         items = _outline_brace_lang(lines, C_LIKE_DECL_RE, track_impl=False)
+    elif ext in (".sh", ".bash", ".zsh", ".ps1", ".psm1"):
+        items = _outline_brace_lang(lines, SHELL_DECL_RE, track_impl=False)
+    elif ext == ".sql":
+        items = outline_sql(lines)
     elif ext == ".md":
         items = outline_markdown(lines)
     elif ext == ".json":
@@ -352,35 +390,67 @@ def outline_file(path: str, max_items: int = 120, filter_substr: str = "", as_js
         needle = filter_substr.lower()
         items = [it for it in items if needle in it.lower()]
 
-    if as_json:
-        print(json.dumps({
-            "path": path,
-            "total_lines": total_lines,
-            "size_kb": round(size_kb, 1),
-            "total_symbols": total_symbols,
-            "matched_symbols": len(items),
-            "items": items[:max_items],
-            "omitted": max(0, len(items) - max_items),
-        }, indent=2))
-        return 0
+    return {
+        "path": path,
+        "total_lines": total_lines,
+        "size_kb": round(size_kb, 1),
+        "total_symbols": total_symbols,
+        "matched_symbols": len(items),
+        "items": items[:max_items],
+        "omitted": max(0, len(items) - max_items),
+    }
 
-    filter_note = f", filter='{filter_substr}' -> {len(items)} matched" if filter_substr else ""
-    print(f"{path} ({total_lines} lines, {size_kb:.1f} KB, {total_symbols} symbols{filter_note})")
-    for item in items[:max_items]:
+
+def outline_file(path: str, max_items: int = 120, filter_substr: str = "", as_json: bool = False) -> int:
+    rec = _build_outline_record(path, max_items=max_items, filter_substr=filter_substr)
+    if rec is None:
+        return 1
+    if as_json:
+        print(json.dumps(rec, indent=2))
+        return 0
+    filter_note = f", filter='{filter_substr}' -> {rec['matched_symbols']} matched" if filter_substr else ""
+    print(f"{rec['path']} ({rec['total_lines']} lines, {rec['size_kb']:.1f} KB, {rec['total_symbols']} symbols{filter_note})")
+    for item in rec["items"]:
         print(item)
-    if len(items) > max_items:
-        print(f"... ({len(items) - max_items} more symbols omitted; rerun with --filter <name>)")
+    if rec["omitted"] > 0:
+        print(f"... ({rec['omitted']} more symbols omitted; rerun with --filter <name>)")
     return 0
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Fast [start-end] symbol & structure outliner")
-    parser.add_argument("file_path", help="Path to source, markdown, JSON, YAML, TOML, diff, or log file")
+    parser.add_argument("file_paths", nargs="+", help="Path(s) to source, shell, SQL, markdown, JSON, YAML, TOML, diff, or log files")
     parser.add_argument("--filter", "-f", default="", help="Case-insensitive symbol substring filter")
-    parser.add_argument("--max", "-m", type=int, default=120, help="Maximum symbols to print")
+    parser.add_argument("--max", "-m", type=int, default=120, help="Maximum symbols to print per file")
     parser.add_argument("--json", action="store_true", help="Emit structured JSON output")
     args = parser.parse_args()
-    return outline_file(args.file_path, max_items=args.max, filter_substr=args.filter, as_json=args.json)
+
+    if len(args.file_paths) == 1:
+        return outline_file(args.file_paths[0], max_items=args.max, filter_substr=args.filter, as_json=args.json)
+
+    records = []
+    rc = 0
+    for fp in args.file_paths:
+        rec = _build_outline_record(fp, max_items=args.max, filter_substr=args.filter)
+        if rec is None:
+            rc = 1
+            continue
+        records.append(rec)
+
+    if args.json:
+        print(json.dumps(records, indent=2))
+        return rc
+
+    for i, rec in enumerate(records):
+        if i > 0:
+            print()
+        filter_note = f", filter='{args.filter}' -> {rec['matched_symbols']} matched" if args.filter else ""
+        print(f"{rec['path']} ({rec['total_lines']} lines, {rec['size_kb']:.1f} KB, {rec['total_symbols']} symbols{filter_note})")
+        for item in rec["items"]:
+            print(item)
+        if rec["omitted"] > 0:
+            print(f"... ({rec['omitted']} more symbols omitted; rerun with --filter <name>)")
+    return rc
 
 
 if __name__ == "__main__":

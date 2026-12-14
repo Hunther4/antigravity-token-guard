@@ -3,10 +3,11 @@
 Provides a single entry point for every layer of the pipeline:
   - atg doctor      : Verify hooks, binaries, Python, Serena MCP, statusline, and fail-open health (--json)
   - atg stats       : Live hook telemetry (reads capped, duplicates blocked, estimated tokens saved) (--json/--reset)
+  - atg config      : Show effective Token Guard thresholds, paths, and active env overrides (--json)
   - atg test        : Run the full zero-quality-loss regression, concurrency, and benchmark suite
-  - atg report      : Cross-surface (App/IDE/CLI/ACP) daily token, cache-hit, and top-tool audit
-  - atg outline     : Fast [Lstart-Lend] AST/structure outliner for code, JSON, YAML, TOML, diffs, logs
-  - atg run         : Lossless bounded command runner with spill-to-file + error extraction
+  - atg report      : Cross-surface (App/IDE/CLI/ACP) daily token, cache-hit, and top-tool audit (--json/--csv)
+  - atg outline     : Fast [Lstart-Lend] AST/structure outliner for code, shell, SQL, JSON, YAML, TOML, diffs, logs
+  - atg run         : Lossless bounded command runner with ANSI-safe spill-to-file + error extraction
   - atg compact     : Silent background idle conversation compactor (supports --dry-run)
   - atg serena      : Tune ~/.serena/serena_config.yml for zero-overhead Level 2 LSP operation
   - atg statusline  : Live context window + cache-hit + quota statusline (stdin JSON)
@@ -56,7 +57,6 @@ def _cmd_doctor(argv: list[str]) -> int:
         full = os.path.join(gemini_root, rel)
         checks.append((f"File: ~/.gemini/{rel.replace(os.sep, '/')}", os.path.isfile(full), "present" if os.path.isfile(full) else "MISSING"))
 
-    # Verify hooks.json parses cleanly
     hooks_p = os.path.join(gemini_root, "config", "hooks.json")
     if os.path.isfile(hooks_p):
         try:
@@ -67,7 +67,6 @@ def _cmd_doctor(argv: list[str]) -> int:
         except Exception as exc:
             checks.append(("hooks.json valid JSON", False, str(exc)))
 
-    # Check agy binary
     agy_names = ("agy.exe", "agy") if os.name == "nt" else ("agy", "agy.exe")
     agy_path = next(
         (os.path.join(gemini_root, "bin", n) for n in agy_names if os.path.isfile(os.path.join(gemini_root, "bin", n))),
@@ -75,7 +74,6 @@ def _cmd_doctor(argv: list[str]) -> int:
     ) or next((shutil.which(n) for n in agy_names if shutil.which(n)), None)
     checks.append(("Antigravity CLI (agy)", bool(agy_path), "detected" if agy_path else "not found (optional for hooks)"))
 
-    # Check Serena binary & config
     serena_names = ("serena.exe", "serena") if os.name == "nt" else ("serena", "serena.exe")
     serena_path = next(
         (os.path.expanduser(f"~/.local/bin/{n}") for n in serena_names if os.path.isfile(os.path.expanduser(f"~/.local/bin/{n}"))),
@@ -86,7 +84,6 @@ def _cmd_doctor(argv: list[str]) -> int:
     serena_cfg = os.path.expanduser("~/.serena/serena_config.yml")
     checks.append(("Serena config (~/.serena/serena_config.yml)", os.path.isfile(serena_cfg), "present" if os.path.isfile(serena_cfg) else "not initialized"))
 
-    # Smoke-test token_guard.py fail-open
     tg_path = os.path.join(gemini_root, "bin", "token_guard.py")
     if os.path.isfile(tg_path):
         try:
@@ -211,6 +208,56 @@ def _cmd_stats(argv: list[str]) -> int:
     return 0
 
 
+def _cmd_config(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="atg config", description="Show effective Token Guard thresholds & env overrides")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
+    args = parser.parse_args(argv)
+
+    import token_guard as tg
+
+    env_specs = [
+        ("TOKEN_GUARD_MAX_UNBOUNDED_LINES", tg.MAX_UNBOUNDED_FILE_LINES, 250),
+        ("TOKEN_GUARD_UNBOUNDED_CAP_LINES", tg.UNBOUNDED_CAP_LINES, 200),
+        ("TOKEN_GUARD_MAX_BOUNDED_SPAN", tg.MAX_BOUNDED_SPAN_LINES, 250),
+        ("TOKEN_GUARD_MAX_READ_BYTES", tg.MAX_READ_BYTES, 16384),
+        ("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", tg.MAX_SINGLE_LINE_BYTES, 20480),
+        ("TOKEN_GUARD_BOARD_LIMIT", tg.READ_BOARD_DEFAULT_LIMIT, 25),
+        ("TOKEN_GUARD_DUP_WINDOW", tg.DUP_READ_STEP_WINDOW, 15),
+        ("TOKEN_GUARD_IDLE_TOKENS", tg.IDLE_CACHE_THRESHOLD_TOKENS, 80000),
+        ("TOKEN_GUARD_IDLE_TTL_SECONDS", tg.IDLE_CACHE_TTL_SECONDS, 300),
+        ("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", tg.PREFIX_PROTECT_TOKENS, 80000),
+    ]
+    thresholds = {
+        k: {"value": val, "default": default, "overridden": k in os.environ}
+        for k, val, default in env_specs
+    }
+    payload = {
+        "version": ATG_VERSION,
+        "gemini_home": _gemini_root(),
+        "state_path": tg.STATE_PATH,
+        "soft_ui_thresholds": list(tg.SOFT_UI_THRESHOLDS),
+        "model_thresholds": list(tg.MODEL_THRESHOLDS),
+        "media_passthrough_extensions": len(tg.SKIP_MEDIA_BINARY_EXTS),
+        "thresholds": thresholds,
+    }
+
+    if args.as_json:
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    print(f"=== Antigravity Token Guard Effective Config (v{ATG_VERSION}) ===")
+    print(f"  GEMINI_HOME           : {payload['gemini_home']}")
+    print(f"  State cache           : {payload['state_path']}")
+    print(f"  Soft UI alerts        : {payload['soft_ui_thresholds']} (0 model tok)")
+    print(f"  Model warnings        : {payload['model_thresholds']}")
+    print(f"  Vision/binary bypass  : {payload['media_passthrough_extensions']} extensions")
+    print("\nThresholds (override via environment variables):")
+    for k, info in thresholds.items():
+        tag = " [env]" if info["overridden"] else ""
+        print(f"  {k:36s} = {info['value']}{tag}")
+    return 0
+
+
 def _print_help() -> None:
     print(
         f"Antigravity Token Guard v{ATG_VERSION} - Unified Zero-Quality-Loss Pipeline CLI\n\n"
@@ -218,10 +265,11 @@ def _print_help() -> None:
         "Commands:\n"
         "  doctor        Verify hooks, files, binaries, Serena MCP, and fail-open health (--json)\n"
         "  stats         Show live hook telemetry & estimated tokens saved (--json, --reset)\n"
+        "  config        Show effective thresholds, paths, and active env overrides (--json)\n"
         "  test          Run full regression, concurrency, Serena probe, and benchmark suite\n"
-        "  report        Cross-surface daily token, cache-hit, cold-miss, and top-tool audit\n"
-        "  outline       Fast [Lstart-Lend] symbol/structure outliner for large files\n"
-        "  run           Lossless bounded command runner with spill-to-file & error extraction\n"
+        "  report        Cross-surface daily token, cache-hit, cold-miss, and top-tool audit (--json, --csv)\n"
+        "  outline       Fast [Lstart-Lend] symbol/structure outliner for large files (multi-file)\n"
+        "  run           Lossless bounded command runner with ANSI-safe spill-to-file & error extraction\n"
         "  compact       Silent idle conversation compactor (supports --dry-run)\n"
         "  serena        Tune ~/.serena/serena_config.yml for Level 2 operation\n"
         "  statusline    Antigravity CLI live statusLine formatter (reads JSON from stdin)\n"
@@ -245,6 +293,9 @@ def main() -> int:
 
     if cmd == "stats":
         return _cmd_stats(sys.argv[2:])
+
+    if cmd == "config":
+        return _cmd_config(sys.argv[2:])
 
     sub_argv = [f"atg {cmd}"] + sys.argv[2:]
     module_map = {

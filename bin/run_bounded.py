@@ -1,10 +1,12 @@
 """Lossless bounded command runner for noisy builds, tests, and searches.
 
-- Collapses consecutive identical spam lines (e.g. progress bars) into `(xN repeated)` lossless summaries.
+- Strips ANSI escape codes before error matching and consecutive spam deduplication (disable with --no-ansi-strip)
+  while preserving the complete raw output verbatim in the spilled log file.
+- Collapses consecutive identical spam lines (e.g. progress bars) into `[xN repeated]` lossless summaries.
 - If output <= 12,000 chars: prints 100% verbatim and preserves exit code.
 - If > 12,000 chars: saves the complete raw output to <temp>/agy_cmd_logs/ and prints:
     1) First 40 lines
-    2) Up to 40 extracted error/warning/FAIL/panic lines (with optional context line)
+    2) Up to 40 extracted error/warning/FAIL/panic lines
     3) Last 60 lines (where root causes and test summaries live)
     4) Exact full log path so any middle line can be inspected on demand
 - Automatically prunes spill logs older than 7 days to keep temp storage clean.
@@ -24,12 +26,18 @@ TAIL_LINES = 60
 MAX_ERR_LINES = 40
 SPILL_RETENTION_DAYS = 7
 
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+
 ERR_RE = re.compile(
     r"(?i)\b(error(?:\[E\d+\])?:|panicked at|FAIL(?:ED)?|traceback|exception:|fatal:|thread '.+' panicked)"
 )
 
 
-def _dedupe_consecutive(lines: list[str]) -> list[str]:
+def _strip_ansi(text: str) -> str:
+    return ANSI_RE.sub("", text)
+
+
+def _dedupe_consecutive(lines: list[str], strip_ansi: bool = True) -> list[str]:
     """Collapse 3+ consecutive identical lines into a single line with repeat count."""
     if len(lines) < 3:
         return lines
@@ -38,12 +46,14 @@ def _dedupe_consecutive(lines: list[str]) -> list[str]:
     n = len(lines)
     while i < n:
         cur = lines[i]
+        cur_key = _strip_ansi(cur) if strip_ansi else cur
         j = i + 1
-        while j < n and lines[j] == cur:
+        while j < n and ((_strip_ansi(lines[j]) if strip_ansi else lines[j]) == cur_key):
             j += 1
         count = j - i
         if count >= 3:
-            out.append(f"{cur}  [x{count} repeated]")
+            display = cur_key if strip_ansi else cur
+            out.append(f"{display}  [x{count} repeated]")
         else:
             out.extend(lines[i:j])
         i = j
@@ -73,6 +83,7 @@ def main() -> int:
     parser.add_argument("--head", type=int, default=HEAD_LINES)
     parser.add_argument("--tail", type=int, default=TAIL_LINES)
     parser.add_argument("--timeout", type=int, default=0, help="Optional timeout in seconds (0 = none)")
+    parser.add_argument("--no-ansi-strip", action="store_true", help="Keep raw ANSI codes when matching/deduping")
     parser.add_argument("rest", nargs=argparse.REMAINDER)
     args = parser.parse_args()
 
@@ -109,8 +120,9 @@ def main() -> int:
         sys.stdout.write(raw)
         return proc.returncode
 
+    strip_ansi = not args.no_ansi_strip
     raw_lines = raw.splitlines()
-    deduped_lines = _dedupe_consecutive(raw_lines)
+    deduped_lines = _dedupe_consecutive(raw_lines, strip_ansi=strip_ansi)
     deduped_text = "\n".join(deduped_lines) + ("\n" if raw.endswith("\n") else "")
     if len(deduped_text) <= args.max_chars:
         sys.stdout.write(deduped_text)
@@ -132,8 +144,9 @@ def main() -> int:
 
     mid_errors: list[str] = []
     for idx in range(head_n, tail_start_idx):
-        if ERR_RE.search(raw_lines[idx]):
-            mid_errors.append(f"L{idx + 1}: {raw_lines[idx][:220]}")
+        candidate = _strip_ansi(raw_lines[idx]) if strip_ansi else raw_lines[idx]
+        if ERR_RE.search(candidate):
+            mid_errors.append(f"L{idx + 1}: {candidate[:220]}")
             if len(mid_errors) >= MAX_ERR_LINES:
                 break
 

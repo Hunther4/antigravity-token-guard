@@ -3,11 +3,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/zackruce/antigravity-token-guard/releases/latest"><img src="https://img.shields.io/badge/Release-v1.0.0-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.0.0"></a>
+  <a href="https://github.com/zackruce/antigravity-token-guard/releases/latest"><img src="https://img.shields.io/badge/Release-v1.1.0-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.1.0"></a>
   <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Total_Tokens-4.15x_Less_(-75.9%25)-0ea5e9?style=for-the-badge" alt="4.15x Total Token Reduction"></a>
   <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Uncached_Burn-3.75x_Less_(-73.4%25)-6366f1?style=for-the-badge" alt="3.75x Uncached Burn Reduction"></a>
   <a href="#zero-quality-loss--zero-issues-guarantee"><img src="https://img.shields.io/badge/Quality_Loss-0%25_(Full--Res_Vision)-10b981?style=for-the-badge" alt="Zero Quality Loss"></a>
-  <a href="#verification--test-suite"><img src="https://img.shields.io/badge/Test_Suite-38%2F38_Passed_(0_Issues)-22c55e?style=for-the-badge" alt="38/38 Tests Passed"></a>
+  <a href="#verification--test-suite"><img src="https://img.shields.io/badge/Test_Suite-47%2F47_Passed_(0_Issues)-22c55e?style=for-the-badge" alt="47/47 Tests Passed"></a>
   <a href="AGENTS.md"><img src="https://img.shields.io/badge/AI_Ready-AGENTS.md_%7C_llms.txt-a855f7?style=for-the-badge" alt="AI Ready"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-f59e0b?style=for-the-badge" alt="MIT License"></a>
   <img src="https://img.shields.io/badge/Python-3.10%2B_(stdlib_only)-3776ab?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.10+">
@@ -142,10 +142,10 @@ Why does Antigravity Token Guard save **73%–76% of tokens** without degrading 
 
 ## Download & Releases
 
-Download a standalone release archive directly from **[GitHub Releases (v1.0.0)](https://github.com/zackruce/antigravity-token-guard/releases/latest)** (Python 3.10+ stdlib only, zero `pip install` needed):
+Download a standalone release archive directly from **[GitHub Releases (v1.1.0)](https://github.com/zackruce/antigravity-token-guard/releases/latest)** (Python 3.10+ stdlib only, zero `pip install` needed):
 
-- **[`antigravity-token-guard-v1.0.0.zip`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.0.0/antigravity-token-guard-v1.0.0.zip)** (Windows / cross-platform)
-- **[`antigravity-token-guard-v1.0.0.tar.gz`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.0.0/antigravity-token-guard-v1.0.0.tar.gz)** (macOS / Linux)
+- **[`antigravity-token-guard-v1.1.0.zip`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.1.0/antigravity-token-guard-v1.1.0.zip)** (Windows / cross-platform)
+- **[`antigravity-token-guard-v1.1.0.tar.gz`](https://github.com/zackruce/antigravity-token-guard/releases/download/v1.1.0/antigravity-token-guard-v1.1.0.tar.gz)** (macOS / Linux)
 
 > **Prefer automated setup?** Give `https://github.com/zackruce/antigravity-token-guard` to your local AI and ask it to clone and set it up on your PC (it will follow [`AGENTS.md`](AGENTS.md)).
 
@@ -179,6 +179,9 @@ python install.py --configure-serena --schedule
 
 # Dry-run or test into an isolated directory
 python install.py --target /tmp/test-gemini-home
+
+# Cleanly uninstall and restore previous GEMINI.md.bak
+python install.py --uninstall
 ```
 
 > **What the installer touches:** Copies the unified scripts into `~/.gemini/bin/`, installs `GEMINI.md`, merges `token_guard.py` hooks into `~/.gemini/config/hooks.json` (preserving any other hooks you already have), installs `statusline.py` into `~/.gemini/antigravity-cli/`, and automatically backs up any overwritten file to `.bak.<timestamp>`.
@@ -199,11 +202,13 @@ python ~/.gemini/bin/atg.py <command> [options]
 
 | Command | Description | Example |
 | :--- | :--- | :--- |
-| `doctor` | Check Python, files, `hooks.json`, `agy`, Serena, and fail-open smoke test | `python ~/.gemini/bin/atg.py doctor` |
-| `test` | Run the full 38-check regression, stress, Serena LSP & replay benchmark suite | `python ~/.gemini/bin/atg.py test` |
-| `report` | Daily token & prompt-cache audit across App, CLI, IDE & ACP | `python ~/.gemini/bin/atg.py report 30 --by-tool` |
-| `outline` | Fast AST/schema/diff/log symbol map with `[Lstart-Lend]` line numbers | `python ~/.gemini/bin/atg.py outline src/app.rs --filter auth` |
-| `run` | Bounded command runner with spam collapse, middle-error scan & spill log | `python ~/.gemini/bin/atg.py run -- pytest -q` |
+| `doctor` | Check Python, files, `hooks.json`, `agy`, Serena, and fail-open smoke test (`--json`) | `python ~/.gemini/bin/atg.py doctor --json` |
+| `stats` | Live hook telemetry (reads capped, duplicates caught, estimated tokens saved) | `python ~/.gemini/bin/atg.py stats` |
+| `config` | Effective thresholds, paths, and active env overrides (`--json`) | `python ~/.gemini/bin/atg.py config` |
+| `test` | Run the full 47-check regression, stress, Serena LSP & replay benchmark suite | `python ~/.gemini/bin/atg.py test` |
+| `report` | Daily token & prompt-cache audit across App, CLI, IDE & ACP (`--json`, `--csv`, `--top N`) | `python ~/.gemini/bin/atg.py report 30 --by-tool` |
+| `outline` | Fast multi-file AST/schema/Shell/SQL/diff/log symbol map with `[Lstart-Lend]` line numbers | `python ~/.gemini/bin/atg.py outline src/app.rs --filter auth` |
+| `run` | Bounded command runner with ANSI-safe error scan, spam collapse & spill log | `python ~/.gemini/bin/atg.py run -- pytest -q` |
 | `compact` | Silent idle conversation compactor + stale backup pruner | `python ~/.gemini/bin/atg.py compact --dry-run` |
 | `serena` | Configure `~/.serena/serena_config.yml` for REPL-only mode | `python ~/.gemini/bin/atg.py serena --dry-run` |
 | `statusline` | Render the compact CLI statusline from stdin JSON | `echo '{"context_tokens":100000}' \| python ~/.gemini/bin/atg.py statusline` |

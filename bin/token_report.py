@@ -6,9 +6,11 @@ Covers all Antigravity surfaces (App, IDE, CLI, ACP) and supports both monolithi
 
 import argparse
 from collections import Counter, defaultdict
+import csv
 import glob
 import json
 import os
+import sys
 import time
 
 GEMINI_ROOT = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
@@ -18,6 +20,23 @@ SURFACES = (
     ("IDE", os.path.join(GEMINI_ROOT, "antigravity-ide", "brain")),
     ("CLI", os.path.join(GEMINI_ROOT, "antigravity-cli", "brain")),
     ("ACP", os.path.join(GEMINI_ROOT, "antigravity-acp", "brain")),
+)
+
+CSV_FIELDS = (
+    "day",
+    "surface",
+    "convs",
+    "steps",
+    "avg_ctx",
+    "uncached",
+    "unc_per_step",
+    "cached",
+    "hit_pct",
+    "cold_miss",
+    "cold_tokens",
+    "hi160_pct",
+    "output",
+    "top_tool",
 )
 
 
@@ -38,7 +57,6 @@ def _iter_conversation_transcripts(root: str, cutoff_mtime: float):
                 pass
             continue
 
-        # Fallback to chunked full transcripts or standard transcript.jsonl
         chunks = sorted(glob.glob(os.path.join(log_dir, "chunks", "transcript_full", "*.jsonl")))
         if not chunks:
             std_p = os.path.join(log_dir, "transcript.jsonl")
@@ -54,7 +72,14 @@ def _iter_conversation_transcripts(root: str, cutoff_mtime: float):
             pass
 
 
-def collect(days: int = 14, as_json: bool = False, surface_filter: str = "", by_tool: bool = False) -> None:
+def collect(
+    days: int = 14,
+    as_json: bool = False,
+    as_csv: bool = False,
+    surface_filter: str = "",
+    by_tool: bool = False,
+    top_tools: int = 10,
+) -> None:
     cutoff_mtime = time.time() - (max(1, days) + 2) * 86400
     by_day_surface = defaultdict(
         lambda: {
@@ -140,31 +165,39 @@ def collect(days: int = 14, as_json: bool = False, surface_filter: str = "", by_
 
     all_days = sorted({day for day, _ in by_day_surface.keys() if day != "unknown"}, reverse=True)[:days]
 
+    rows = []
+    for day in all_days:
+        for surface, _ in active_surfaces:
+            s = by_day_surface.get((day, surface))
+            if not s or s["steps"] == 0:
+                continue
+            tot = s["in"] + s["cache"]
+            rows.append({
+                "day": day,
+                "surface": surface,
+                "convs": len(s["convs"]),
+                "steps": s["steps"],
+                "avg_ctx": round(tot / s["steps"]),
+                "uncached": s["in"],
+                "unc_per_step": round(s["in"] / s["steps"]),
+                "cached": s["cache"],
+                "hit_pct": round((s["cache"] / tot * 100.0) if tot else 0.0, 1),
+                "cold_miss": s["cold_miss"],
+                "cold_tokens": s["cold_tokens"],
+                "hi160_pct": round(s["hi160"] / s["steps"] * 100.0, 1),
+                "output": s["out"],
+                "top_tool": s["tool_chars"].most_common(1)[0][0] if s["tool_chars"] else "-",
+            })
+
     if as_json:
-        rows = []
-        for day in all_days:
-            for surface, _ in active_surfaces:
-                s = by_day_surface.get((day, surface))
-                if not s or s["steps"] == 0:
-                    continue
-                tot = s["in"] + s["cache"]
-                rows.append({
-                    "day": day,
-                    "surface": surface,
-                    "convs": len(s["convs"]),
-                    "steps": s["steps"],
-                    "avg_ctx": round(tot / s["steps"]),
-                    "uncached": s["in"],
-                    "unc_per_step": round(s["in"] / s["steps"]),
-                    "cached": s["cache"],
-                    "hit_pct": round((s["cache"] / tot * 100.0) if tot else 0.0, 1),
-                    "cold_miss": s["cold_miss"],
-                    "cold_tokens": s["cold_tokens"],
-                    "hi160_pct": round(s["hi160"] / s["steps"] * 100.0, 1),
-                    "output": s["out"],
-                    "top_tool": s["tool_chars"].most_common(1)[0][0] if s["tool_chars"] else "-",
-                })
         print(json.dumps(rows, indent=2))
+        return
+
+    if as_csv:
+        writer = csv.DictWriter(sys.stdout, fieldnames=CSV_FIELDS, lineterminator="\n")
+        writer.writeheader()
+        for r in rows:
+            writer.writerow(r)
         return
 
     header = (
@@ -211,18 +244,27 @@ def collect(days: int = 14, as_json: bool = False, surface_filter: str = "", by_
 
     if by_tool and global_tool_chars:
         print("\nTop Tool Payloads (est. tokens):")
-        for tool_name, chars in global_tool_chars.most_common(10):
+        for tool_name, chars in global_tool_chars.most_common(max(1, top_tools)):
             print(f"  {tool_name:24s} {chars:12,d} chars (~{chars // 4:,d} tok)")
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Antigravity cross-surface token usage auditor")
     parser.add_argument("days", nargs="?", type=int, default=14)
-    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--json", action="store_true", help="Emit JSON array output")
+    parser.add_argument("--csv", action="store_true", help="Emit RFC 4180 CSV output")
     parser.add_argument("--surface", default="", help="Filter by surface (App, IDE, CLI, ACP)")
     parser.add_argument("--by-tool", action="store_true", help="Show top tool payload breakdown")
+    parser.add_argument("--top", type=int, default=10, help="Number of top tools to show with --by-tool (default: 10)")
     args = parser.parse_args()
-    collect(args.days, as_json=args.json, surface_filter=args.surface, by_tool=args.by_tool)
+    collect(
+        args.days,
+        as_json=args.json,
+        as_csv=args.csv,
+        surface_filter=args.surface,
+        by_tool=args.by_tool,
+        top_tools=args.top,
+    )
     return 0
 
 

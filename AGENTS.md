@@ -1,4 +1,4 @@
-# AGENTS.md — AI Agent Guide for Antigravity Token Guard
+# AGENTS.md - AI Agent Guide for Antigravity Token Guard
 
 This repository provides a **unified, zero-quality-loss 5-layer token-saving and prompt-cache pipeline** for Google Antigravity (`App`, `CLI`, `IDE`, and `ACP`).
 
@@ -17,33 +17,37 @@ This repository provides a **unified, zero-quality-loss 5-layer token-saving and
 ## Unified CLI (`bin/atg.py`)
 
 Prefer routing operations through the unified CLI:
-- `python bin/atg.py doctor` — Verify installation health (15 core checks).
-- `python bin/atg.py test` — Run the full 38-check regression, 8-way concurrency stress, live Serena LSP probe, and real transcript replay suite.
-- `python bin/atg.py report [days] [--by-tool] [--surface App|CLI|IDE|ACP] [--json]` — Audit daily token usage, cache hit rate, cold misses, and top tool payloads.
-- `python bin/atg.py outline <file> [--filter <regex>] [--depth <N>] [--json]` — Emit compact `[Lstart-Lend]` maps for Python, Rust, TS/JS, Go, C/C++, C#, Java, Kotlin, JSON, JSONL, YAML, TOML, Markdown, unified diffs, and logs.
-- `python bin/atg.py run [--head N] [--tail N] [--timeout S] -- <cmd...>` — Execute noisy build/test commands with spam collapsing, middle-error preservation, spill logs, and exact exit-code propagation.
-- `python bin/atg.py compact [--dry-run] [--timeout 300] [--prune-backups-days 7]` — Silent background compaction via `agy conversations compact`.
-- `python bin/atg.py serena [--trust "<glob>"] [--dry-run]` — Configure `~/.serena/serena_config.yml` for REPL-only mode.
+- `python bin/atg.py doctor [--json]` - Verify installation health (15 core checks).
+- `python bin/atg.py stats [--json] [--reset]` - Inspect live hook telemetry and estimated tokens saved.
+- `python bin/atg.py config [--json]` - Show effective thresholds, paths, and active environment overrides.
+- `python bin/atg.py test` - Run the full 47-check regression, 8-way concurrency stress, live Serena LSP probe, and real transcript replay suite.
+- `python bin/atg.py report [days] [--by-tool] [--top N] [--surface App|CLI|IDE|ACP] [--json|--csv]` - Audit daily token usage, cache hit rate, cold misses, and top tool payloads.
+- `python bin/atg.py outline <file...> [--filter <substr>] [--max <N>] [--json]` - Emit compact `[Lstart-Lend]` maps for Python, Rust, TS/JS, Go, C/C++, C#, Java, Kotlin, Shell/PowerShell, SQL, JSON, JSONL, YAML, TOML, Markdown, unified diffs, and logs.
+- `python bin/atg.py run [--head N] [--tail N] [--timeout S] [--no-ansi-strip] -- <cmd...>` - Execute noisy build/test commands with ANSI-safe spam collapsing, middle-error preservation, spill logs, and exact exit-code propagation.
+- `python bin/atg.py compact [--dry-run] [--timeout 300] [--prune-backups-days 7]` - Silent background compaction via `agy conversations compact`.
+- `python bin/atg.py serena [--trust "<glob>"] [--dry-run]` - Configure `~/.serena/serena_config.yml` for REPL-only mode.
+- `python bin/atg.py version` - Print current semver (`v1.1.0`).
 
 ## Component Map
 
 | File | Role |
 | :--- | :--- |
-| `bin/token_guard.py` | `PreInvocation` + `PreToolUse` hook with advisory file locking (`msvcrt`/`fcntl`), 200/250L & 16 KB caps, sub-slice duplicate dedupe, prefix-edit cache guard, chunked transcript fallback, and 0-token UI tips. |
-| `bin/outline.py` | Multi-language AST/regex/schema/diff/log outliner. |
-| `bin/run_bounded.py` | Bounded command runner with lossless `[xN repeated]` spam collapsing and 7-day spill cleanup. |
-| `bin/token_report.py` | Multi-surface JSONL transcript auditor (`antigravity`, `antigravity-cli`, `antigravity-ide`, `antigravity-acp`, plus rotated `chunks/transcript_full/*.jsonl`). |
+| `bin/token_guard.py` | `PreInvocation` + `PreToolUse` hook with advisory file locking (`msvcrt`/`fcntl`), 200/250L & 16 KB caps, exact/sub-slice/contiguous-union duplicate dedupe, immediate edit-time cache invalidation, live telemetry counters, prefix-edit cache guard, chunked transcript fallback, and 0-token UI tips. |
+| `bin/outline.py` | Multi-language AST/regex/schema/Shell/SQL/diff/log outliner with multi-file & `--json` support. |
+| `bin/run_bounded.py` | Bounded command runner with ANSI-safe error extraction, lossless `[xN repeated]` spam collapsing, and 7-day spill cleanup. |
+| `bin/token_report.py` | Multi-surface JSONL transcript auditor (`antigravity`, `antigravity-cli`, `antigravity-ide`, `antigravity-acp`, plus rotated `chunks/transcript_full/*.jsonl`) with `--json` and `--csv` export. |
 | `bin/idle_compact.py` | Silent background compactor + stale `conversations_precompact` backup pruner. |
 | `bin/statusline.py` | Live CLI statusline formatter (`ctx`, `cache%`, `/compact` nudges, `quota%`). |
 | `bin/configure_serena.py` | Portable Serena MCP configurator (`repl_only_mode: true`, headless dashboard off). |
-| `bin/test_level2_suite.py` | Self-contained synthetic + live verification suite. |
+| `bin/test_level2_suite.py` | Self-contained synthetic + live verification suite (47 checks). |
 | `config/hooks.json` | Portable hook registration for `PreInvocation` and `PreToolUse`. |
 | `GEMINI.md` | Global Antigravity system ruleset. |
-| `install.py` / `install.ps1` / `install.sh` | Non-destructive cross-platform installer with automatic `.bak` backups and `hooks.json` merge. |
+| `install.py` / `install.ps1` / `install.sh` | Non-destructive cross-platform installer & `--uninstall` cleaner with automatic `.bak` backups and `hooks.json` merge. |
 
 ## Verification Workflow for Agents Modifying This Repo
 
 1. Edit scripts under `bin/`, `config/`, or `GEMINI.md`.
 2. Test an isolated install: `python install.py --target /tmp/atg-verify`.
-3. Run the full suite: `python /tmp/atg-verify/bin/atg.py doctor && python /tmp/atg-verify/bin/atg.py test`.
-4. Confirm **0 failures** and **0 personal path residue** before committing.
+3. Run the full suite: `python /tmp/atg-verify/bin/atg.py doctor --json && python /tmp/atg-verify/bin/atg.py test`.
+4. Test clean removal: `python install.py --target /tmp/atg-verify --uninstall`.
+5. Confirm **0 failures** and **0 personal path residue** before committing.

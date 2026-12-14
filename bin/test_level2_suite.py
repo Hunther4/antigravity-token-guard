@@ -529,6 +529,57 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
             st_ok = False
         check("atg stats --json returns live telemetry payload", p_st.returncode == 0 and st_ok)
 
+        p_cfg = subprocess.run([sys.executable, atg_py, "config", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cfg_ok = False
+        try:
+            cfg_obj = json.loads(p_cfg.stdout.decode("utf-8", errors="replace"))
+            cfg_ok = "thresholds" in cfg_obj and cfg_obj.get("media_passthrough_extensions", 0) >= 40
+        except Exception:
+            cfg_ok = False
+        check("atg config --json returns effective thresholds", p_cfg.returncode == 0 and cfg_ok)
+
+    # Shell + SQL + multi-file outline.py tests
+    sh_path = os.path.join(tmp_dir, "deploy.sh")
+    open(sh_path, "w", encoding="utf-8").write("#!/usr/bin/env bash\nbuild_app() {\n  echo ok\n}\nfunction run_tests {\n  echo pass\n}\n")
+    sql_path = os.path.join(tmp_dir, "schema.sql")
+    open(sql_path, "w", encoding="utf-8").write("CREATE TABLE users (\n  id INT PRIMARY KEY\n);\nCREATE INDEX idx_users ON users(id);\n")
+    p_multi = subprocess.run([sys.executable, OUTLINE_PY, sh_path, sql_path, "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    multi_ok = False
+    try:
+        m_arr = json.loads(p_multi.stdout.decode("utf-8", errors="replace"))
+        multi_ok = (
+            isinstance(m_arr, list)
+            and len(m_arr) == 2
+            and any("build_app" in x for x in m_arr[0].get("items", []))
+            and any("CREATE TABLE users" in x for x in m_arr[1].get("items", []))
+        )
+    except Exception:
+        multi_ok = False
+    check("outline.py Shell + SQL + multi-file --json", p_multi.returncode == 0 and multi_ok)
+
+    # ANSI-colored error extraction in run_bounded.py
+    ansi_py = os.path.join(tmp_dir, "emit_ansi.py")
+    open(ansi_py, "w", encoding="utf-8").write(
+        "import sys\n"
+        "for i in range(120): print(f'step {i} ' + 'x'*80)\n"
+        "print('\\x1b[31merror[E0599]\\x1b[0m: no method named foo')\n"
+        "for i in range(120): print(f'tail {i} ' + 'y'*80)\n"
+        "sys.exit(1)\n"
+    )
+    p_ansi = subprocess.run([sys.executable, RUN_BOUNDED, "--", sys.executable, ansi_py], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out_ansi = p_ansi.stdout.decode("utf-8", errors="replace")
+    extracted_block = out_ansi.split("EXTRACTED ERRORS")[1].split("--- TAIL")[0] if "EXTRACTED ERRORS" in out_ansi else ""
+    check(
+        "run_bounded.py extracts ANSI-colored compiler errors cleanly",
+        p_ansi.returncode == 1 and "error[E0599]: no method named foo" in extracted_block and "\x1b[" not in extracted_block,
+    )
+
+    # token_report.py --csv export
+    if os.path.isfile(report_py):
+        p_csv = subprocess.run([sys.executable, report_py, "7", "--csv"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        csv_lines = p_csv.stdout.decode("utf-8", errors="replace").splitlines()
+        check("token_report.py --csv emits valid CSV header", p_csv.returncode == 0 and bool(csv_lines) and csv_lines[0].startswith("day,surface,convs,steps,"))
+
 
 def test_serena_live_and_benchmark() -> dict:
     avail_mb = free_ram_mb()
