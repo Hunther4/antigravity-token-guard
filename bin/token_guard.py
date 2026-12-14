@@ -27,34 +27,60 @@ Automatic behaviors (100% quality-preserving, zero vision/binary interference, f
 
 from datetime import datetime, timezone
 import glob
+import hashlib
 import json
 import os
 import re
 import sys
 import time
 
+
+def _env_int(primary: str, fallback: str | None, default: int) -> int:
+    for name in (primary, fallback):
+        if name:
+            val = os.environ.get(name)
+            if val is not None and val.strip() != "":
+                try:
+                    return int(val)
+                except ValueError:
+                    pass
+    return default
+
+
 SOFT_UI_THRESHOLDS = (100_000, 160_000)
 MODEL_THRESHOLDS = (240_000, 360_000)
 ALL_THRESHOLDS = SOFT_UI_THRESHOLDS + MODEL_THRESHOLDS
 
-IDLE_CACHE_THRESHOLD_TOKENS = int(os.environ.get("TOKEN_GUARD_IDLE_TOKENS", "80000"))
-IDLE_CACHE_TTL_SECONDS = int(os.environ.get("TOKEN_GUARD_IDLE_TTL_SECONDS", "300"))
+IDLE_CACHE_THRESHOLD_TOKENS = _env_int("TOKEN_GUARD_IDLE_TOKENS", "ATG_IDLE_TOKENS", 80000)
+IDLE_CACHE_TTL_SECONDS = _env_int("TOKEN_GUARD_IDLE_TTL_SECONDS", "ATG_IDLE_GAP_SECONDS", 300)
 
-MAX_UNBOUNDED_FILE_LINES = int(os.environ.get("TOKEN_GUARD_MAX_UNBOUNDED_LINES", "250"))
-UNBOUNDED_CAP_LINES = int(os.environ.get("TOKEN_GUARD_UNBOUNDED_CAP_LINES", "200"))
-MAX_BOUNDED_SPAN_LINES = int(os.environ.get("TOKEN_GUARD_MAX_BOUNDED_SPAN", "250"))
-MAX_READ_BYTES = int(os.environ.get("TOKEN_GUARD_MAX_READ_BYTES", "16384"))
-MAX_SINGLE_LINE_BYTES = int(os.environ.get("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", "20480"))
+MAX_UNBOUNDED_FILE_LINES = _env_int("TOKEN_GUARD_MAX_UNBOUNDED_LINES", "ATG_MAX_UNBOUNDED_LINES", 250)
+UNBOUNDED_CAP_LINES = _env_int("TOKEN_GUARD_UNBOUNDED_CAP_LINES", "ATG_UNBOUNDED_MAX_LINES", 200)
+MAX_BOUNDED_SPAN_LINES = _env_int("TOKEN_GUARD_MAX_BOUNDED_SPAN", "ATG_EXPLICIT_MAX_LINES", 250)
+MAX_READ_BYTES = _env_int("TOKEN_GUARD_MAX_READ_BYTES", "ATG_MAX_READ_BYTES", 16384)
+MAX_SINGLE_LINE_BYTES = _env_int("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", "ATG_SINGLE_LINE_SPILL_BYTES", 20480)
 
-READ_BOARD_DEFAULT_LIMIT = int(os.environ.get("TOKEN_GUARD_BOARD_LIMIT", "25"))
-PREFIX_PROTECT_TOKENS = int(os.environ.get("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", "80000"))
-DUP_READ_STEP_WINDOW = int(os.environ.get("TOKEN_GUARD_DUP_WINDOW", "15"))
+READ_BOARD_DEFAULT_LIMIT = _env_int("TOKEN_GUARD_BOARD_LIMIT", "ATG_BOARD_DEFAULT_LIMIT", 25)
+PREFIX_PROTECT_TOKENS = _env_int("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", "ATG_PREFIX_GUARD_CTX", 80000)
+DUP_READ_STEP_WINDOW = _env_int("TOKEN_GUARD_DUP_WINDOW", "ATG_DUP_WINDOW", 15)
 MAX_TRACKED_READS = 40
+MAX_CONV_FILES = 200
+PRUNE_KEEP_CONVS = 100
 
 INITIAL_TAIL_BYTES = 262_144
 MAX_TAIL_BYTES = 2_097_152
 
 STATS_KEY = "__stats__"
+
+HIGH_NOISE_FILENAMES = frozenset({
+    "package-lock.json",
+    "cargo.lock",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "uv.lock",
+    "poetry.lock",
+})
+HIGH_NOISE_SUFFIXES = (".min.js", ".min.css", ".map")
 
 SKIP_MEDIA_BINARY_EXTS = frozenset({
     # Images & Vision inputs (never touch - always full-resolution passthrough)
@@ -78,9 +104,16 @@ GEMINI_ROOT = os.path.normcase(
 GEMINI_CONFIG_DIR = os.path.normcase(os.path.join(GEMINI_ROOT, "config"))
 GEMINI_GLOBAL_MD = os.path.normcase(os.path.join(GEMINI_ROOT, "GEMINI.md"))
 
-STATE_PATH = os.environ.get(
-    "TOKEN_GUARD_STATE",
-    os.path.join(GEMINI_ROOT, "cache", "token_guard_state.json"),
+STATE_PATH = (
+    os.environ.get("TOKEN_GUARD_STATE")
+    or os.environ.get("ATG_STATE")
+    or os.path.join(GEMINI_ROOT, "cache", "token_guard_state.json")
+)
+CACHE_DIR = os.path.dirname(os.path.abspath(STATE_PATH))
+STATS_PATH = (
+    os.environ.get("TOKEN_GUARD_STATS")
+    or os.environ.get("ATG_STATS")
+    or os.path.join(CACHE_DIR, "token_guard_stats.json")
 )
 CONCISE_SUBAGENT_NOTE = (
     "\n\n[Token-Save Rule]: Return only concise findings with exact file paths "
@@ -173,19 +206,21 @@ def _read_latest_context_tokens(transcript_path: str, conv_id: str = "") -> tupl
 
 
 LOCK_PATH = STATE_PATH + ".lock"
+STATS_LOCK_PATH = STATS_PATH + ".lock"
 
 
 class _state_lock:
     """Lightweight cross-platform advisory file lock with fail-open timeout."""
 
-    def __init__(self, timeout_s: float = 0.25) -> None:
+    def __init__(self, lock_path: str = LOCK_PATH, timeout_s: float = 0.25) -> None:
+        self._lock_path = lock_path
         self._timeout = timeout_s
         self._fh = None
 
     def __enter__(self):
         try:
-            os.makedirs(os.path.dirname(LOCK_PATH), exist_ok=True)
-            self._fh = open(LOCK_PATH, "a+b")
+            os.makedirs(os.path.dirname(self._lock_path), exist_ok=True)
+            self._fh = open(self._lock_path, "a+b")
             deadline = time.monotonic() + self._timeout
             while True:
                 try:
@@ -225,39 +260,29 @@ class _state_lock:
         self._fh = None
 
 
-def _bump_stat(state: dict, key: str, delta: int = 1) -> None:
-    stats = state.get(STATS_KEY)
-    if not isinstance(stats, dict):
-        stats = {}
-        state[STATS_KEY] = stats
-    stats[key] = int(stats.get(key) or 0) + int(delta)
-    stats["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _conv_path(conv_id: str) -> str:
+    digest = hashlib.sha256(conv_id.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(CACHE_DIR, f"conv_{digest}.json")
 
 
-def _load_state() -> dict:
+def _load_json_dict(path: str) -> dict:
     try:
-        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+        with open(path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
             return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
-def _save_state(state: dict) -> None:
-    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-    if len(state) > 200:
-        stats = state.get(STATS_KEY)
-        conv_keys = [k for k in state.keys() if k != STATS_KEY][-100:]
-        state = {k: state[k] for k in conv_keys}
-        if isinstance(stats, dict):
-            state[STATS_KEY] = stats
-    tmp_path = f"{STATE_PATH}.{os.getpid()}.{time.time_ns()}.tmp"
+def _atomic_write_json(path: str, data: dict) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.{time.time_ns()}.tmp"
     try:
         with open(tmp_path, "w", encoding="utf-8") as fh:
-            json.dump(state, fh)
+            json.dump(data, fh)
         for attempt in range(4):
             try:
-                os.replace(tmp_path, STATE_PATH)
+                os.replace(tmp_path, path)
                 return
             except PermissionError:
                 if attempt == 3:
@@ -269,6 +294,52 @@ def _save_state(state: dict) -> None:
                 os.remove(tmp_path)
             except OSError:
                 pass
+
+
+def _prune_old_convs() -> None:
+    try:
+        conv_files = [
+            os.path.join(CACHE_DIR, name)
+            for name in os.listdir(CACHE_DIR)
+            if name.startswith("conv_") and name.endswith(".json")
+        ]
+        if len(conv_files) < MAX_CONV_FILES:
+            return
+        conv_files.sort(key=lambda p: os.stat(p).st_mtime)
+        for old_p in conv_files[:-PRUNE_KEEP_CONVS]:
+            try:
+                os.remove(old_p)
+            except OSError:
+                pass
+            try:
+                os.remove(old_p + ".lock")
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
+def _save_conv_state(conv_path: str, conv_state: dict) -> None:
+    is_new = not os.path.exists(conv_path)
+    _atomic_write_json(conv_path, conv_state)
+    if is_new:
+        _prune_old_convs()
+
+
+def _record_stats(deltas: dict[str, int]) -> None:
+    if not deltas:
+        return
+    with _state_lock(STATS_LOCK_PATH):
+        stats = _load_json_dict(STATS_PATH)
+        for key, delta in deltas.items():
+            stats[key] = int(stats.get(key) or 0) + int(delta)
+        stats["updated_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        _atomic_write_json(STATS_PATH, stats)
+
+
+def _is_high_noise_file(path: str) -> bool:
+    name = os.path.basename(path).lower()
+    return name in HIGH_NOISE_FILENAMES or name.endswith(HIGH_NOISE_SUFFIXES)
 
 
 def _parse_conv_state(raw) -> dict:
@@ -328,42 +399,85 @@ def _handle_pre_invocation(payload: dict) -> dict:
     if not conv_id:
         return {}
 
-    state = _load_state()
-    conv_state = _parse_conv_state(state.get(conv_id))
-    dirty = False
-
-    # Post-compaction reset: if context dropped significantly below last notified tier or last_ctx
-    last_notified = conv_state["threshold"]
-    prev_ctx = conv_state["last_ctx"]
-    if ctx_tokens > 0 and (
-        (last_notified > 0 and ctx_tokens < int(last_notified * 0.70))
-        or (prev_ctx >= 60_000 and ctx_tokens < int(prev_ctx * 0.65))
-    ):
-        new_floor = 0
-        for t in ALL_THRESHOLDS:
-            if ctx_tokens >= t:
-                new_floor = t
-        conv_state["threshold"] = new_floor
-        conv_state["seen_reads"] = {}
-        last_notified = new_floor
-        dirty = True
-
-    if ctx_tokens > 0 and ctx_tokens != prev_ctx:
-        conv_state["last_ctx"] = ctx_tokens
-        dirty = True
-
-    # Auto-enable read-only Serena LSP on fresh "file tools only / no commands" worker briefs
+    conv_path = _conv_path(conv_id)
     last_input = str(payload.get("lastUserInput") or "")
-    if (
-        not conv_state["serena_brief_hint"]
-        and ctx_tokens < 40_000
-        and last_input
-        and BRIEF_FILE_ONLY_RE.search(last_input)
-    ):
-        conv_state["serena_brief_hint"] = True
-        state[conv_id] = conv_state
-        _bump_stat(state, "serena_hints_emitted")
-        _save_state(state)
+    serena_hint_triggered = False
+    crossed = 0
+    idle_hit = False
+    idle_secs = 0.0
+    stat_deltas: dict[str, int] = {}
+
+    with _state_lock(conv_path + ".lock"):
+        conv_state = _parse_conv_state(_load_json_dict(conv_path))
+        dirty = False
+
+        # Post-compaction reset: if context dropped significantly below last notified tier or last_ctx
+        last_notified = conv_state["threshold"]
+        prev_ctx = conv_state["last_ctx"]
+        if ctx_tokens > 0 and (
+            (last_notified > 0 and ctx_tokens < int(last_notified * 0.70))
+            or (prev_ctx >= 60_000 and ctx_tokens < int(prev_ctx * 0.65))
+        ):
+            new_floor = 0
+            for t in ALL_THRESHOLDS:
+                if ctx_tokens >= t:
+                    new_floor = t
+            conv_state["threshold"] = new_floor
+            conv_state["seen_reads"] = {}
+            last_notified = new_floor
+            dirty = True
+
+        if ctx_tokens > 0 and ctx_tokens != prev_ctx:
+            conv_state["last_ctx"] = ctx_tokens
+            dirty = True
+
+        # Auto-enable read-only Serena LSP on fresh "file tools only / no commands" worker briefs
+        if (
+            not conv_state["serena_brief_hint"]
+            and ctx_tokens < 40_000
+            and last_input
+            and BRIEF_FILE_ONLY_RE.search(last_input)
+        ):
+            conv_state["serena_brief_hint"] = True
+            _save_conv_state(conv_path, conv_state)
+            serena_hint_triggered = True
+            stat_deltas["serena_hints_emitted"] = 1
+        elif ctx_tokens < min(SOFT_UI_THRESHOLDS[0], IDLE_CACHE_THRESHOLD_TOKENS):
+            if dirty:
+                _save_conv_state(conv_path, conv_state)
+        else:
+            for t in ALL_THRESHOLDS:
+                if ctx_tokens >= t and t > last_notified:
+                    crossed = t
+
+            idle_secs = _idle_seconds(last_ts) if ctx_tokens >= IDLE_CACHE_THRESHOLD_TOKENS else 0.0
+            idle_hit = (
+                ctx_tokens >= IDLE_CACHE_THRESHOLD_TOKENS
+                and idle_secs >= IDLE_CACHE_TTL_SECONDS
+                and bool(last_ts)
+                and last_ts != conv_state["last_idle_ts"]
+            )
+
+            if not crossed and not idle_hit:
+                if dirty:
+                    _save_conv_state(conv_path, conv_state)
+            else:
+                if crossed:
+                    conv_state["threshold"] = crossed
+                    if crossed < MODEL_THRESHOLDS[0]:
+                        stat_deltas["ui_tips_emitted"] = 1
+                    else:
+                        stat_deltas["model_warnings_emitted"] = 1
+                if idle_hit:
+                    conv_state["last_idle_ts"] = last_ts
+                    if not crossed:
+                        stat_deltas["idle_tips_emitted"] = 1
+                _save_conv_state(conv_path, conv_state)
+
+    if stat_deltas:
+        _record_stats(stat_deltas)
+
+    if serena_hint_triggered:
         return {
             "injectSteps": [
                 {
@@ -374,43 +488,8 @@ def _handle_pre_invocation(payload: dict) -> dict:
             ]
         }
 
-    if ctx_tokens < min(SOFT_UI_THRESHOLDS[0], IDLE_CACHE_THRESHOLD_TOKENS):
-        if dirty:
-            state[conv_id] = conv_state
-            _save_state(state)
-        return {}
-
-    crossed = 0
-    for t in ALL_THRESHOLDS:
-        if ctx_tokens >= t and t > last_notified:
-            crossed = t
-
-    idle_secs = _idle_seconds(last_ts) if ctx_tokens >= IDLE_CACHE_THRESHOLD_TOKENS else 0.0
-    idle_hit = (
-        ctx_tokens >= IDLE_CACHE_THRESHOLD_TOKENS
-        and idle_secs >= IDLE_CACHE_TTL_SECONDS
-        and bool(last_ts)
-        and last_ts != conv_state["last_idle_ts"]
-    )
-
     if not crossed and not idle_hit:
-        if dirty:
-            state[conv_id] = conv_state
-            _save_state(state)
         return {}
-
-    if crossed:
-        conv_state["threshold"] = crossed
-        if crossed < MODEL_THRESHOLDS[0]:
-            _bump_stat(state, "ui_tips_emitted")
-        else:
-            _bump_stat(state, "model_warnings_emitted")
-    if idle_hit:
-        conv_state["last_idle_ts"] = last_ts
-        if not crossed:
-            _bump_stat(state, "idle_tips_emitted")
-    state[conv_id] = conv_state
-    _save_state(state)
 
     model_label = model_from_log or model_hint or "current model"
     k_tokens = ctx_tokens // 1000
@@ -476,8 +555,8 @@ def _handle_pre_invocation(payload: dict) -> dict:
     }
 
 
-def _inspect_slice(path: str, start_line: int, req_end: int | None, line_cap: int, max_bytes: int) -> tuple[int, bool, int, int]:
-    """Scan [start_line .. end] and compute safe (capped_end_line, needs_cap, total_seen_lines, first_line_bytes).
+def _inspect_slice(path: str, start_line: int, req_end: int | None, line_cap: int, max_bytes: int) -> tuple[int, bool, int, int, int]:
+    """Scan [start_line .. end] and compute safe (capped_end_line, needs_cap, total_seen_lines, max_line_bytes, max_line_no).
 
     Never reads past start_line + max(req_span, MAX_UNBOUNDED_FILE_LINES) + 2 lines.
     """
@@ -486,24 +565,32 @@ def _inspect_slice(path: str, start_line: int, req_end: int | None, line_cap: in
         if req_end is not None
         else start_line + MAX_UNBOUNDED_FILE_LINES + 1
     )
+    inspect_limit = (
+        min(req_end, start_line + line_cap - 1)
+        if req_end is not None
+        else start_line + line_cap - 1
+    )
 
     bytes_acc = 0
     byte_fit_end = start_line - 1
     byte_exceeded = False
     actual_last_line = 0
-    first_line_bytes = 0
+    max_line_bytes = 0
+    max_line_no = start_line
 
     with open(path, "rb") as fh:
         for idx, raw_line in enumerate(fh, 1):
             actual_last_line = idx
             if idx < start_line:
                 continue
-            if idx == start_line:
-                first_line_bytes = len(raw_line)
-            if idx <= (req_end if req_end is not None else start_line + line_cap - 1):
+            line_len = len(raw_line)
+            if idx <= inspect_limit:
+                if line_len > max_line_bytes:
+                    max_line_bytes = line_len
+                    max_line_no = idx
                 if not byte_exceeded:
-                    if bytes_acc + len(raw_line) <= max_bytes or idx == start_line:
-                        bytes_acc += len(raw_line)
+                    if bytes_acc + line_len <= max_bytes or idx == start_line:
+                        bytes_acc += line_len
                         byte_fit_end = idx
                     else:
                         byte_exceeded = True
@@ -511,7 +598,7 @@ def _inspect_slice(path: str, start_line: int, req_end: int | None, line_cap: in
                 break
 
     if actual_last_line < start_line:
-        return start_line, False, actual_last_line, 0
+        return start_line, False, actual_last_line, 0, start_line
 
     if req_end is None:
         remaining = actual_last_line - start_line + 1
@@ -524,9 +611,9 @@ def _inspect_slice(path: str, start_line: int, req_end: int | None, line_cap: in
         target_end = (start_line + line_cap - 1) if line_capped else clamped_req
 
     if byte_exceeded and byte_fit_end >= start_line and byte_fit_end < target_end:
-        return byte_fit_end, True, actual_last_line, first_line_bytes
+        return byte_fit_end, True, actual_last_line, max_line_bytes, max_line_no
 
-    return target_end, line_capped, actual_last_line, first_line_bytes
+    return target_end, line_capped, actual_last_line, max_line_bytes, max_line_no
 
 
 def _is_global_prefix_config(path: str) -> bool:
@@ -542,7 +629,8 @@ def _invalidate_file_reads(seen: dict, norm_path: str) -> bool:
     """Drop cached read slices for a file immediately after an edit/write tool call."""
     prefix = f"{norm_path}|"
     sl_prefix = f"single_line:{norm_path}|"
-    to_drop = [k for k in seen.keys() if k.startswith(prefix) or k.startswith(sl_prefix)]
+    noise_key = f"noise:{norm_path}"
+    to_drop = [k for k in seen.keys() if k.startswith(prefix) or k.startswith(sl_prefix) or k == noise_key]
     for k in to_drop:
         seen.pop(k, None)
     return bool(to_drop)
@@ -613,9 +701,7 @@ def _handle_pre_tool_use(payload: dict) -> dict:
     if name == "invoke_subagent":
         prompt = str(args.get("Prompt") or "")
         if prompt and "[Token-Save Rule]" not in prompt:
-            state = _load_state()
-            _bump_stat(state, "subagents_annotated")
-            _save_state(state)
+            _record_stats({"subagents_annotated": 1})
             return {
                 "decision": "allow",
                 "overwrite": {"Prompt": prompt + CONCISE_SUBAGENT_NOTE},
@@ -624,9 +710,7 @@ def _handle_pre_tool_use(payload: dict) -> dict:
 
     if name == "read_board":
         if args.get("limit") is None and args.get("seqs") is None:
-            state = _load_state()
-            _bump_stat(state, "board_capped")
-            _save_state(state)
+            _record_stats({"board_capped": 1})
             return {
                 "decision": "allow",
                 "overwrite": {"limit": READ_BOARD_DEFAULT_LIMIT},
@@ -638,18 +722,16 @@ def _handle_pre_tool_use(payload: dict) -> dict:
         conv_id = str(payload.get("conversationId") or "")
         if path and conv_id:
             norm_path = os.path.normcase(os.path.abspath(path))
-            state = _load_state()
-            conv_state = _parse_conv_state(state.get(conv_id))
-            if _invalidate_file_reads(conv_state["seen_reads"], norm_path):
-                state[conv_id] = conv_state
-                _save_state(state)
+            conv_path = _conv_path(conv_id)
+            with _state_lock(conv_path + ".lock"):
+                conv_state = _parse_conv_state(_load_json_dict(conv_path))
+                if _invalidate_file_reads(conv_state["seen_reads"], norm_path):
+                    _save_conv_state(conv_path, conv_state)
         if _is_global_prefix_config(path):
             transcript_path = str(payload.get("transcriptPath") or "")
             ctx_tokens, _, _ = _read_latest_context_tokens(transcript_path, conv_id=conv_id)
             if ctx_tokens >= PREFIX_PROTECT_TOKENS:
-                state = _load_state()
-                _bump_stat(state, "prefix_edits_guarded")
-                _save_state(state)
+                _record_stats({"prefix_edits_guarded": 1})
                 k_tok = ctx_tokens // 1000
                 return {
                     "decision": "ask",
@@ -672,6 +754,52 @@ def _handle_pre_tool_use(payload: dict) -> dict:
         if ext in SKIP_MEDIA_BINARY_EXTS:
             return {"decision": "allow"}
 
+        conv_id = str(payload.get("conversationId") or "")
+        step_idx_raw = payload.get("stepIdx")
+
+        if _is_high_noise_file(path):
+            try:
+                mtime_ns = os.stat(path).st_mtime_ns
+            except OSError:
+                mtime_ns = 0
+            norm_path = os.path.normcase(os.path.abspath(path))
+            noise_conv_id = conv_id or "__default__"
+            conv_path = _conv_path(noise_conv_id)
+            noise_key = f"noise:{norm_path}"
+            is_retry = False
+            with _state_lock(conv_path + ".lock"):
+                conv_state = _parse_conv_state(_load_json_dict(conv_path))
+                seen = conv_state["seen_reads"]
+                prev_noise = seen.get(noise_key)
+                is_retry = (
+                    isinstance(prev_noise, dict)
+                    and prev_noise.get("mtime_ns") == mtime_ns
+                    and prev_noise.get("warned", False)
+                    and (
+                        not isinstance(step_idx_raw, int)
+                        or 0 <= (step_idx_raw - int(prev_noise.get("step", -999))) <= DUP_READ_STEP_WINDOW
+                    )
+                )
+                if not is_retry:
+                    seen[noise_key] = {
+                        "mtime_ns": mtime_ns,
+                        "step": step_idx_raw if isinstance(step_idx_raw, int) else 0,
+                        "warned": True,
+                    }
+                else:
+                    seen.pop(noise_key, None)
+                conv_state["seen_reads"] = seen
+                _save_conv_state(conv_path, conv_state)
+            if not is_retry:
+                _record_stats({"noise_reads_blocked": 1})
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Token Guard: {os.path.basename(path)} is a high-noise lockfile or minified bundle. "
+                        "Use outline.py or targeted search (grep/rg) instead, or retry once if you genuinely need raw lines."
+                    ),
+                }
+
         start_val = args.get("StartLine")
         end_val = args.get("EndLine")
         try:
@@ -687,92 +815,101 @@ def _handle_pre_tool_use(payload: dict) -> dict:
             return {"decision": "allow"}
 
         line_cap = UNBOUNDED_CAP_LINES if req_end is None else MAX_BOUNDED_SPAN_LINES
-        eff_end, needs_cap, seen_lines, first_line_bytes = _inspect_slice(path, start_line, req_end, line_cap, MAX_READ_BYTES)
+        eff_end, needs_cap, seen_lines, max_line_bytes, max_line_no = _inspect_slice(
+            path, start_line, req_end, line_cap, MAX_READ_BYTES
+        )
 
-        conv_id = str(payload.get("conversationId") or "")
-        step_idx_raw = payload.get("stepIdx")
+        stat_deltas: dict[str, int] = {}
+        deny_result: dict | None = None
+
         if conv_id and isinstance(step_idx_raw, int):
             try:
                 mtime_ns = os.stat(path).st_mtime_ns
             except OSError:
                 mtime_ns = 0
             norm_path = os.path.normcase(os.path.abspath(path))
-            state = _load_state()
-            conv_state = _parse_conv_state(state.get(conv_id))
-            seen = conv_state["seen_reads"]
+            conv_path = _conv_path(conv_id)
+            with _state_lock(conv_path + ".lock"):
+                conv_state = _parse_conv_state(_load_json_dict(conv_path))
+                seen = conv_state["seen_reads"]
 
-            # Giant single-line file guard (minified JSON or spilled output.txt >20 KB on one line).
-            # Denies once with guidance, allows immediate retry so no capability or data is ever lost.
-            if first_line_bytes > MAX_SINGLE_LINE_BYTES:
-                sl_key = f"single_line:{norm_path}|{start_line}"
-                prev_sl = seen.get(sl_key)
-                if not (
-                    isinstance(prev_sl, dict)
-                    and prev_sl.get("mtime_ns") == mtime_ns
-                    and 0 <= (step_idx_raw - int(prev_sl.get("step", -999))) <= DUP_READ_STEP_WINDOW
-                    and prev_sl.get("warned", False)
-                ):
-                    seen[sl_key] = {"mtime_ns": mtime_ns, "step": step_idx_raw, "warned": True}
+                # Giant single-line file guard (minified JSON or spilled output.txt >20 KB on any inspected line).
+                # Denies once with guidance, allows immediate retry so no capability or data is ever lost.
+                if max_line_bytes > MAX_SINGLE_LINE_BYTES:
+                    sl_key = f"single_line:{norm_path}|{start_line}"
+                    prev_sl = seen.get(sl_key)
+                    if not (
+                        isinstance(prev_sl, dict)
+                        and prev_sl.get("mtime_ns") == mtime_ns
+                        and 0 <= (step_idx_raw - int(prev_sl.get("step", -999))) <= DUP_READ_STEP_WINDOW
+                        and prev_sl.get("warned", False)
+                    ):
+                        seen[sl_key] = {"mtime_ns": mtime_ns, "step": step_idx_raw, "warned": True}
+                        conv_state["seen_reads"] = seen
+                        _save_conv_state(conv_path, conv_state)
+                        stat_deltas["single_line_blocked"] = 1
+                        stat_deltas["bytes_saved_est"] = max_line_bytes
+                        kb = max_line_bytes / 1024.0
+                        deny_result = {
+                            "decision": "deny",
+                            "reason": (
+                                f"Token Guard: Line {max_line_no} of {os.path.basename(path)} is a single {kb:.1f} KB line "
+                                "(minified file or spilled tool output). Slice/filter it via serena_repl or Python, "
+                                "pass ByteOffset, or retry once if you genuinely need the full raw line."
+                            ),
+                        }
+                    else:
+                        seen.pop(sl_key, None)
+
+                if deny_result is None:
+                    # Duplicate unchanged slice (exact, sub-slice, or contiguous-union) detection within recent steps
+                    read_key = f"{norm_path}|{start_line}|{eff_end}"
+                    match = _find_covering_read(seen, norm_path, start_line, eff_end, mtime_ns, step_idx_raw)
+                    if match is not None:
+                        matched_key, prev = match
+                        if not prev.get("warned", False):
+                            prev["warned"] = True
+                            seen[matched_key] = prev
+                            conv_state["seen_reads"] = seen
+                            _save_conv_state(conv_path, conv_state)
+                            stat_deltas["dup_reads_blocked"] = 1
+                            stat_deltas["lines_saved_est"] = max(1, eff_end - start_line + 1)
+                            deny_result = {
+                                "decision": "deny",
+                                "reason": (
+                                    f"Token Guard: Unchanged lines {start_line}-{eff_end} of "
+                                    f"{os.path.basename(path)} were just read recently and are already in active context. "
+                                    "Reuse them, read a different range, or retry once if you genuinely need them again."
+                                ),
+                            }
+
+                if deny_result is None:
+                    seen[read_key] = {"mtime_ns": mtime_ns, "step": step_idx_raw, "warned": False}
+                    if len(seen) > MAX_TRACKED_READS:
+                        sorted_keys = sorted(seen.keys(), key=lambda k: int((seen[k] or {}).get("step", 0)))
+                        for old_k in sorted_keys[:-MAX_TRACKED_READS]:
+                            seen.pop(old_k, None)
                     conv_state["seen_reads"] = seen
-                    state[conv_id] = conv_state
-                    _bump_stat(state, "single_line_blocked")
-                    _bump_stat(state, "bytes_saved_est", first_line_bytes)
-                    _save_state(state)
-                    kb = first_line_bytes / 1024.0
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            f"Token Guard: Line {start_line} of {os.path.basename(path)} is a single {kb:.1f} KB line "
-                            "(minified file or spilled tool output). Slice/filter it via serena_repl or Python, "
-                            "pass ByteOffset, or retry once if you genuinely need the full raw line."
-                        ),
-                    }
-                seen.pop(sl_key, None)
+                    _save_conv_state(conv_path, conv_state)
 
-            # Duplicate unchanged slice (exact, sub-slice, or contiguous-union) detection within recent steps
-            read_key = f"{norm_path}|{start_line}|{eff_end}"
-            match = _find_covering_read(seen, norm_path, start_line, eff_end, mtime_ns, step_idx_raw)
-            if match is not None:
-                matched_key, prev = match
-                if not prev.get("warned", False):
-                    prev["warned"] = True
-                    seen[matched_key] = prev
-                    conv_state["seen_reads"] = seen
-                    state[conv_id] = conv_state
-                    _bump_stat(state, "dup_reads_blocked")
-                    _bump_stat(state, "lines_saved_est", max(1, eff_end - start_line + 1))
-                    _save_state(state)
-                    return {
-                        "decision": "deny",
-                        "reason": (
-                            f"Token Guard: Unchanged lines {start_line}-{eff_end} of "
-                            f"{os.path.basename(path)} were just read recently and are already in active context. "
-                            "Reuse them, read a different range, or retry once if you genuinely need them again."
-                        ),
-                    }
-
-            seen[read_key] = {"mtime_ns": mtime_ns, "step": step_idx_raw, "warned": False}
-            if len(seen) > MAX_TRACKED_READS:
-                sorted_keys = sorted(seen.keys(), key=lambda k: int((seen[k] or {}).get("step", 0)))
-                for old_k in sorted_keys[:-MAX_TRACKED_READS]:
-                    seen.pop(old_k, None)
-            conv_state["seen_reads"] = seen
-            state[conv_id] = conv_state
-            _save_state(state)
+        if deny_result is not None:
+            _record_stats(stat_deltas)
+            return deny_result
 
         if needs_cap:
-            st = _load_state()
-            _bump_stat(st, "reads_capped")
+            stat_deltas["reads_capped"] = 1
             intended_end = req_end if req_end is not None else max(seen_lines, eff_end)
             saved_lines = max(0, intended_end - eff_end)
             if saved_lines > 0:
-                _bump_stat(st, "lines_saved_est", saved_lines)
-            _save_state(st)
+                stat_deltas["lines_saved_est"] = stat_deltas.get("lines_saved_est", 0) + saved_lines
+            _record_stats(stat_deltas)
             overwrite = {"EndLine": eff_end}
             if start_val is None:
                 overwrite["StartLine"] = 1
             return {"decision": "allow", "overwrite": overwrite}
 
+        if stat_deltas:
+            _record_stats(stat_deltas)
         return {"decision": "allow"}
 
     return {"decision": "allow"}
@@ -788,11 +925,10 @@ def main() -> int:
 
     try:
         event = str(payload.get("hookEventName") or "")
-        with _state_lock():
-            if event == "PreToolUse":
-                result = _handle_pre_tool_use(payload)
-            else:
-                result = _handle_pre_invocation(payload)
+        if event == "PreToolUse":
+            result = _handle_pre_tool_use(payload)
+        else:
+            result = _handle_pre_invocation(payload)
         print(json.dumps(result))
     except Exception:
         # Fail-open: never block or crash Antigravity

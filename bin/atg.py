@@ -139,7 +139,18 @@ def _cmd_stats(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     gemini_root = _gemini_root()
-    state_path = os.environ.get("TOKEN_GUARD_STATE") or os.path.join(gemini_root, "cache", "token_guard_state.json")
+    state_path = (
+        os.environ.get("TOKEN_GUARD_STATE")
+        or os.environ.get("ATG_STATE")
+        or os.path.join(gemini_root, "cache", "token_guard_state.json")
+    )
+    cache_dir = os.path.dirname(os.path.abspath(state_path))
+    stats_path = (
+        os.environ.get("TOKEN_GUARD_STATS")
+        or os.environ.get("ATG_STATS")
+        or os.path.join(cache_dir, "token_guard_stats.json")
+    )
+
     state = {}
     if os.path.isfile(state_path):
         try:
@@ -151,18 +162,42 @@ def _cmd_stats(argv: list[str]) -> int:
             state = {}
 
     if args.reset:
-        state["__stats__"] = {}
-        os.makedirs(os.path.dirname(state_path), exist_ok=True)
-        with open(state_path, "w", encoding="utf-8") as fh:
-            json.dump(state, fh)
+        os.makedirs(cache_dir, exist_ok=True)
+        with open(stats_path, "w", encoding="utf-8") as fh:
+            json.dump({}, fh)
+        if os.path.isfile(state_path) and "__stats__" in state:
+            state["__stats__"] = {}
+            with open(state_path, "w", encoding="utf-8") as fh:
+                json.dump(state, fh)
         if args.as_json:
             print(json.dumps({"reset": True}))
         else:
             print("Token Guard telemetry counters reset.")
         return 0
 
-    raw_stats = state.get("__stats__") if isinstance(state.get("__stats__"), dict) else {}
-    tracked_convs = sum(1 for k in state.keys() if k != "__stats__")
+    raw_stats = {}
+    if os.path.isfile(stats_path):
+        try:
+            with open(stats_path, "r", encoding="utf-8") as fh:
+                loaded_stats = json.load(fh)
+            if isinstance(loaded_stats, dict):
+                raw_stats = loaded_stats
+        except Exception:
+            raw_stats = {}
+    elif isinstance(state.get("__stats__"), dict):
+        raw_stats = state["__stats__"]
+
+    conv_files = 0
+    if os.path.isdir(cache_dir):
+        try:
+            conv_files = sum(
+                1 for name in os.listdir(cache_dir)
+                if name.startswith("conv_") and name.endswith(".json")
+            )
+        except OSError:
+            conv_files = 0
+    legacy_convs = sum(1 for k in state.keys() if k != "__stats__")
+    tracked_convs = conv_files + legacy_convs
     lines_saved = int(raw_stats.get("lines_saved_est") or 0)
     bytes_saved = int(raw_stats.get("bytes_saved_est") or 0)
     est_tokens_saved = (lines_saved * 12) + (bytes_saved // 4)
@@ -173,6 +208,7 @@ def _cmd_stats(argv: list[str]) -> int:
         "reads_capped": int(raw_stats.get("reads_capped") or 0),
         "dup_reads_blocked": int(raw_stats.get("dup_reads_blocked") or 0),
         "single_line_blocked": int(raw_stats.get("single_line_blocked") or 0),
+        "noise_reads_blocked": int(raw_stats.get("noise_reads_blocked") or 0),
         "board_capped": int(raw_stats.get("board_capped") or 0),
         "subagents_annotated": int(raw_stats.get("subagents_annotated") or 0),
         "prefix_edits_guarded": int(raw_stats.get("prefix_edits_guarded") or 0),
@@ -195,6 +231,7 @@ def _cmd_stats(argv: list[str]) -> int:
     print(f"  Oversized reads capped: {summary['reads_capped']}")
     print(f"  Duplicate reads caught: {summary['dup_reads_blocked']}")
     print(f"  Single-line spills    : {summary['single_line_blocked']}")
+    print(f"  Noise files guarded   : {summary['noise_reads_blocked']}")
     print(f"  Board reads bounded   : {summary['board_capped']}")
     print(f"  Subagents annotated   : {summary['subagents_annotated']}")
     print(f"  Prefix edits guarded  : {summary['prefix_edits_guarded']}")
@@ -216,24 +253,35 @@ def _cmd_config(argv: list[str]) -> int:
     import token_guard as tg
 
     env_specs = [
-        ("TOKEN_GUARD_MAX_UNBOUNDED_LINES", tg.MAX_UNBOUNDED_FILE_LINES, 250),
-        ("TOKEN_GUARD_UNBOUNDED_CAP_LINES", tg.UNBOUNDED_CAP_LINES, 200),
-        ("TOKEN_GUARD_MAX_BOUNDED_SPAN", tg.MAX_BOUNDED_SPAN_LINES, 250),
-        ("TOKEN_GUARD_MAX_READ_BYTES", tg.MAX_READ_BYTES, 16384),
-        ("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", tg.MAX_SINGLE_LINE_BYTES, 20480),
-        ("TOKEN_GUARD_BOARD_LIMIT", tg.READ_BOARD_DEFAULT_LIMIT, 25),
-        ("TOKEN_GUARD_DUP_WINDOW", tg.DUP_READ_STEP_WINDOW, 15),
-        ("TOKEN_GUARD_IDLE_TOKENS", tg.IDLE_CACHE_THRESHOLD_TOKENS, 80000),
-        ("TOKEN_GUARD_IDLE_TTL_SECONDS", tg.IDLE_CACHE_TTL_SECONDS, 300),
-        ("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", tg.PREFIX_PROTECT_TOKENS, 80000),
+        ("TOKEN_GUARD_MAX_UNBOUNDED_LINES", "ATG_MAX_UNBOUNDED_LINES", tg.MAX_UNBOUNDED_FILE_LINES, 250),
+        ("TOKEN_GUARD_UNBOUNDED_CAP_LINES", "ATG_UNBOUNDED_MAX_LINES", tg.UNBOUNDED_CAP_LINES, 200),
+        ("TOKEN_GUARD_MAX_BOUNDED_SPAN", "ATG_EXPLICIT_MAX_LINES", tg.MAX_BOUNDED_SPAN_LINES, 250),
+        ("TOKEN_GUARD_MAX_READ_BYTES", "ATG_MAX_READ_BYTES", tg.MAX_READ_BYTES, 16384),
+        ("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", "ATG_SINGLE_LINE_SPILL_BYTES", tg.MAX_SINGLE_LINE_BYTES, 20480),
+        ("TOKEN_GUARD_BOARD_LIMIT", "ATG_BOARD_DEFAULT_LIMIT", tg.READ_BOARD_DEFAULT_LIMIT, 25),
+        ("TOKEN_GUARD_DUP_WINDOW", "ATG_DUP_WINDOW", tg.DUP_READ_STEP_WINDOW, 15),
+        ("TOKEN_GUARD_IDLE_TOKENS", "ATG_IDLE_TOKENS", tg.IDLE_CACHE_THRESHOLD_TOKENS, 80000),
+        ("TOKEN_GUARD_IDLE_TTL_SECONDS", "ATG_IDLE_GAP_SECONDS", tg.IDLE_CACHE_TTL_SECONDS, 300),
+        ("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", "ATG_PREFIX_GUARD_CTX", tg.PREFIX_PROTECT_TOKENS, 80000),
     ]
-    thresholds = {
-        k: {"value": val, "default": default, "overridden": k in os.environ}
-        for k, val, default in env_specs
-    }
+    thresholds = {}
+    for primary, fallback, val, default in env_specs:
+        active_env = next(
+            (n for n in (primary, fallback) if n and os.environ.get(n, "").strip() != ""),
+            None,
+        )
+        thresholds[primary] = {
+            "value": val,
+            "default": default,
+            "fallback_env": fallback,
+            "active_env": active_env,
+            "overridden": bool(active_env),
+        }
     payload = {
         "version": ATG_VERSION,
         "gemini_home": _gemini_root(),
+        "cache_dir": tg.CACHE_DIR,
+        "stats_path": tg.STATS_PATH,
         "state_path": tg.STATE_PATH,
         "soft_ui_thresholds": list(tg.SOFT_UI_THRESHOLDS),
         "model_thresholds": list(tg.MODEL_THRESHOLDS),
@@ -247,14 +295,15 @@ def _cmd_config(argv: list[str]) -> int:
 
     print(f"=== Antigravity Token Guard Effective Config (v{ATG_VERSION}) ===")
     print(f"  GEMINI_HOME           : {payload['gemini_home']}")
-    print(f"  State cache           : {payload['state_path']}")
+    print(f"  Cache directory       : {payload['cache_dir']}")
+    print(f"  Stats cache           : {payload['stats_path']}")
     print(f"  Soft UI alerts        : {payload['soft_ui_thresholds']} (0 model tok)")
     print(f"  Model warnings        : {payload['model_thresholds']}")
     print(f"  Vision/binary bypass  : {payload['media_passthrough_extensions']} extensions")
-    print("\nThresholds (override via environment variables):")
+    print("\nThresholds (TOKEN_GUARD_* with ATG_* fallback):")
     for k, info in thresholds.items():
-        tag = " [env]" if info["overridden"] else ""
-        print(f"  {k:36s} = {info['value']}{tag}")
+        tag = f" [env:{info['active_env']}]" if info["overridden"] else ""
+        print(f"  {k:36s} (or {info['fallback_env']:27s}) = {info['value']}{tag}")
     return 0
 
 

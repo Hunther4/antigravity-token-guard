@@ -45,10 +45,24 @@ def _copy_file(src: str, dst: str, backup: bool = False) -> None:
     shutil.copy2(src, dst)
 
 
+def _rewrite_hook_python(node, py_cmd: str) -> None:
+    if isinstance(node, dict):
+        cmd = node.get("command")
+        if isinstance(cmd, str) and cmd.startswith("python "):
+            node["command"] = f"{py_cmd} {cmd[len('python '):]}"
+        for val in node.values():
+            _rewrite_hook_python(val, py_cmd)
+    elif isinstance(node, list):
+        for item in node:
+            _rewrite_hook_python(item, py_cmd)
+
+
 def _merge_hooks(hooks_src: str, hooks_dst: str) -> None:
     os.makedirs(os.path.dirname(hooks_dst), exist_ok=True)
     with open(hooks_src, "r", encoding="utf-8") as fh:
         new_hooks = json.load(fh)
+    py_cmd = f'"{os.path.abspath(sys.executable)}"'
+    _rewrite_hook_python(new_hooks.get("token-guard"), py_cmd)
     if os.path.isfile(hooks_dst):
         try:
             with open(hooks_dst, "r", encoding="utf-8") as fh:
