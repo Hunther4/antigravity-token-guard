@@ -24,11 +24,17 @@ import re
 import sys
 
 
-def _strip_comments_and_strings(line: str, in_block_comment: bool) -> tuple[str, bool]:
-    """Strip // and /* */ comments and quoted strings for accurate brace counting."""
+def _strip_comments_and_strings(
+    line: str,
+    in_block_comment: bool,
+    single_quote_strings: bool = False,
+    hash_comments: bool = False,
+) -> tuple[str, bool]:
+    """Strip //, /* */, optional # comments and quoted strings for accurate brace counting."""
     out: list[str] = []
     i = 0
     n = len(line)
+    quotes = ('"', "`", "'") if single_quote_strings else ('"', "`")
     while i < n:
         if in_block_comment:
             end = line.find("*/", i)
@@ -45,7 +51,9 @@ def _strip_comments_and_strings(line: str, in_block_comment: bool) -> tuple[str,
             in_block_comment = True
             i += 2
             continue
-        if ch in ('"', "`"):
+        if hash_comments and ch == "#":
+            break
+        if ch in quotes:
             quote = ch
             i += 1
             while i < n:
@@ -120,7 +128,13 @@ SQL_DECL_RE = re.compile(
 )
 
 
-def _outline_brace_lang(lines: list[str], decl_re: re.Pattern, track_impl: bool = False) -> list[str]:
+def _outline_brace_lang(
+    lines: list[str],
+    decl_re: re.Pattern,
+    track_impl: bool = False,
+    single_quote_strings: bool = False,
+    hash_comments: bool = False,
+) -> list[str]:
     results: list[tuple[int, int, str]] = []
     open_blocks: list[tuple[int, int, str, bool, int]] = []
     pending: tuple[int, str, bool] | None = None
@@ -128,7 +142,12 @@ def _outline_brace_lang(lines: list[str], decl_re: re.Pattern, track_impl: bool 
     in_block_comment = False
 
     for idx, raw in enumerate(lines, 1):
-        clean, in_block_comment = _strip_comments_and_strings(raw, in_block_comment)
+        clean, in_block_comment = _strip_comments_and_strings(
+            raw,
+            in_block_comment,
+            single_quote_strings=single_quote_strings,
+            hash_comments=hash_comments,
+        )
         m = decl_re.match(raw)
         if m and not raw.lstrip().startswith(("//", "#")):
             sig = " ".join(raw.strip().split())
@@ -343,7 +362,10 @@ def _build_outline_record(path: str, max_items: int = 120, filter_substr: str = 
         src = fh.read()
     lines = src.splitlines()
     total_lines = len(lines)
-    size_kb = len(src.encode("utf-8", errors="ignore")) / 1024.0
+    try:
+        size_kb = os.path.getsize(path) / 1024.0
+    except OSError:
+        size_kb = len(src.encode("utf-8", errors="ignore")) / 1024.0
     ext = os.path.splitext(path)[1].lower()
     items: list[str] = []
 
@@ -355,13 +377,15 @@ def _build_outline_record(path: str, max_items: int = 120, filter_substr: str = 
     elif ext == ".rs":
         items = _outline_brace_lang(lines, RUST_DECL_RE, track_impl=True)
     elif ext in (".ts", ".tsx", ".js", ".jsx"):
-        items = _outline_brace_lang(lines, JS_TS_DECL_RE, track_impl=False)
+        items = _outline_brace_lang(lines, JS_TS_DECL_RE, track_impl=False, single_quote_strings=True)
     elif ext == ".go":
         items = _outline_brace_lang(lines, GO_DECL_RE, track_impl=False)
     elif ext in (".c", ".h", ".cpp", ".hpp", ".cc", ".cs", ".java", ".kt"):
         items = _outline_brace_lang(lines, C_LIKE_DECL_RE, track_impl=False)
     elif ext in (".sh", ".bash", ".zsh", ".ps1", ".psm1"):
-        items = _outline_brace_lang(lines, SHELL_DECL_RE, track_impl=False)
+        items = _outline_brace_lang(
+            lines, SHELL_DECL_RE, track_impl=False, single_quote_strings=True, hash_comments=True
+        )
     elif ext == ".sql":
         items = outline_sql(lines)
     elif ext == ".md":
@@ -390,6 +414,7 @@ def _build_outline_record(path: str, max_items: int = 120, filter_substr: str = 
         needle = filter_substr.lower()
         items = [it for it in items if needle in it.lower()]
 
+    max_items = max(0, max_items)
     return {
         "path": path,
         "total_lines": total_lines,

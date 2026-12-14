@@ -26,11 +26,19 @@ TAIL_LINES = 60
 MAX_ERR_LINES = 40
 SPILL_RETENTION_DAYS = 7
 
-ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+ANSI_RE = re.compile(r"\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 
 ERR_RE = re.compile(
-    r"(?i)\b(error(?:\[E\d+\])?:|panicked at|FAIL(?:ED)?|traceback|exception:|fatal:|thread '.+' panicked)"
+    r"(?i)\b(error(?:\[E\d+\])?:|panicked at|FAIL(?:ED)?|traceback|exception:|fatal:|thread '.+' panicked|"
+    r"(?:Syntax|Type|Value|Assertion|Attribute|Key|Index)Error:)"
 )
+
+MAX_SUMMARY_LINE_CHARS = 400
+MIN_SUMMARY_BUDGET = 512
+
+
+def _trunc_line(line: str, limit: int = MAX_SUMMARY_LINE_CHARS) -> str:
+    return line if len(line) <= limit else line[:limit] + "... [truncated]"
 
 
 def _strip_ansi(text: str) -> str:
@@ -100,6 +108,9 @@ def main() -> int:
         cmd = rest
         use_shell = False
 
+    max_chars = max(0, args.max_chars)
+    summary_budget = max(args.max_chars, MIN_SUMMARY_BUDGET)
+
     try:
         proc = subprocess.run(
             cmd,
@@ -110,13 +121,17 @@ def main() -> int:
         )
     except subprocess.TimeoutExpired as exc:
         partial = (exc.stdout or b"").decode("utf-8", errors="replace")
-        sys.stdout.write(partial[-args.max_chars:])
+        if max_chars > 0:
+            sys.stdout.write(partial[-max_chars:])
         print(f"\n[run_bounded] Command timed out after {args.timeout}s", file=sys.stderr)
         return 124
+    except OSError as exc:
+        print(f"[run_bounded] Failed to execute command: {exc}", file=sys.stderr)
+        return 127
 
     raw = proc.stdout.decode("utf-8", errors="replace")
 
-    if len(raw) <= args.max_chars:
+    if len(raw) <= max_chars:
         sys.stdout.write(raw)
         return proc.returncode
 
@@ -124,23 +139,23 @@ def main() -> int:
     raw_lines = raw.splitlines()
     deduped_lines = _dedupe_consecutive(raw_lines, strip_ansi=strip_ansi)
     deduped_text = "\n".join(deduped_lines) + ("\n" if raw.endswith("\n") else "")
-    if len(deduped_text) <= args.max_chars:
+    if len(deduped_text) <= max_chars:
         sys.stdout.write(deduped_text)
         return proc.returncode
 
     log_dir = os.path.join(tempfile.gettempdir(), "agy_cmd_logs")
     os.makedirs(log_dir, exist_ok=True)
     _prune_old_logs(log_dir)
-    log_path = os.path.join(log_dir, f"cmd_{int(time.time())}_{os.getpid()}.log")
+    log_path = os.path.join(log_dir, f"cmd_{time.time_ns()}_{os.getpid()}.log")
     with open(log_path, "w", encoding="utf-8", errors="replace") as fh:
         fh.write(raw)
 
     total_lines = len(raw_lines)
-    head_n = max(1, args.head)
+    head_n = min(max(1, args.head), total_lines)
     tail_n = max(1, args.tail)
-    head = raw_lines[:head_n]
-    tail = raw_lines[-tail_n:] if total_lines > head_n else []
     tail_start_idx = max(head_n, total_lines - tail_n)
+    head = [_trunc_line(line) for line in raw_lines[:head_n]]
+    tail = [_trunc_line(line) for line in raw_lines[tail_start_idx:]] if total_lines > head_n else []
 
     mid_errors: list[str] = []
     for idx in range(head_n, tail_start_idx):
@@ -150,17 +165,36 @@ def main() -> int:
             if len(mid_errors) >= MAX_ERR_LINES:
                 break
 
-    print(
+    header = (
         f"[run_bounded] Output spilled to {log_path} "
         f"({total_lines} lines, {len(raw):,} chars, exit={proc.returncode})"
     )
-    print(f"--- HEAD (lines 1-{len(head)}) ---")
-    print("\n".join(head))
-    if mid_errors:
-        print(f"--- EXTRACTED ERRORS/PANICS IN MIDDLE ({len(mid_errors)} shown) ---")
-        print("\n".join(mid_errors))
-    print(f"--- TAIL (lines {tail_start_idx + 1}-{total_lines}) ---")
-    print("\n".join(tail))
+
+    def _render(h: list[str], errs: list[str], t: list[str], t_start: int) -> str:
+        parts = [header, f"--- HEAD (lines 1-{len(h)}) ---", *h]
+        if errs:
+            parts.extend([f"--- EXTRACTED ERRORS/PANICS IN MIDDLE ({len(errs)} shown) ---", *errs])
+        if t:
+            parts.extend([f"--- TAIL (lines {t_start + 1}-{total_lines}) ---", *t])
+        return "\n".join(parts) + "\n"
+
+    shown_tail_start = tail_start_idx
+    rendered = _render(head, mid_errors, tail, shown_tail_start)
+    while len(rendered) > summary_budget and (len(head) > 1 or len(tail) > 1):
+        if len(head) >= len(tail) and len(head) > 1:
+            head.pop()
+        elif len(tail) > 1:
+            tail.pop(0)
+            shown_tail_start += 1
+        rendered = _render(head, mid_errors, tail, shown_tail_start)
+    while len(rendered) > summary_budget and mid_errors:
+        mid_errors.pop()
+        rendered = _render(head, mid_errors, tail, shown_tail_start)
+    if len(rendered) > summary_budget:
+        suffix = "... [truncated]\n"
+        rendered = rendered[: max(0, summary_budget - len(suffix))] + suffix
+
+    sys.stdout.write(rendered)
     return proc.returncode
 
 

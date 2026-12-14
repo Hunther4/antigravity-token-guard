@@ -22,7 +22,7 @@ SURFACES = ("antigravity", "antigravity-cli", "antigravity-ide", "antigravity-ac
 
 def _find_agy_binary() -> str | None:
     bin_dir = os.path.join(GEMINI_ROOT, "bin")
-    names = ("agy.exe", "agy") if os.name == "nt" else ("agy", "agy.exe")
+    names = ("agy.exe", "agy.cmd", "agy.bat", "agy") if os.name == "nt" else ("agy", "agy.exe")
     for name in names:
         candidate = os.path.join(bin_dir, name)
         if os.path.isfile(candidate):
@@ -35,16 +35,27 @@ def _find_agy_binary() -> str | None:
 
 
 def _append_log(msg: str) -> None:
-    os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
-    if os.path.isfile(LOG_PATH) and os.path.getsize(LOG_PATH) > MAX_LOG_BYTES:
-        with open(LOG_PATH, "rb") as fh:
-            fh.seek(-MAX_LOG_BYTES // 2, os.SEEK_END)
-            tail = fh.read()
-        with open(LOG_PATH, "wb") as fh:
-            fh.write(tail)
-    ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    with open(LOG_PATH, "a", encoding="utf-8", errors="replace") as fh:
-        fh.write(f"[{ts}] {msg}\n")
+    try:
+        os.makedirs(os.path.dirname(LOG_PATH), exist_ok=True)
+        if os.path.isfile(LOG_PATH) and os.path.getsize(LOG_PATH) > MAX_LOG_BYTES:
+            with open(LOG_PATH, "rb") as fh:
+                fh.seek(-MAX_LOG_BYTES // 2, os.SEEK_END)
+                tail = fh.read()
+            nl = tail.find(b"\n")
+            if nl != -1:
+                tail = tail[nl + 1:]
+            else:
+                i = 0
+                while i < len(tail) and (tail[i] & 0xC0) == 0x80:
+                    i += 1
+                tail = tail[i:]
+            with open(LOG_PATH, "wb") as fh:
+                fh.write(tail)
+        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(LOG_PATH, "a", encoding="utf-8", errors="replace") as fh:
+            fh.write(f"[{ts}] {msg}\n")
+    except OSError:
+        pass
 
 
 def _inspect_backups(max_age_days: int = 7) -> dict:
@@ -58,18 +69,22 @@ def _inspect_backups(max_age_days: int = 7) -> dict:
         if not os.path.isdir(backup_dir):
             continue
         try:
-            for name in os.listdir(backup_dir):
-                path = os.path.join(backup_dir, name)
+            entries = os.listdir(backup_dir)
+        except OSError:
+            continue
+        for name in entries:
+            path = os.path.join(backup_dir, name)
+            try:
                 if not os.path.isfile(path):
                     continue
                 st = os.stat(path)
-                total_files += 1
-                total_bytes += st.st_size
-                if max_age_days > 0 and st.st_mtime < cutoff:
-                    stale_files += 1
-                    stale_bytes += st.st_size
-        except OSError:
-            continue
+            except OSError:
+                continue
+            total_files += 1
+            total_bytes += st.st_size
+            if max_age_days > 0 and st.st_mtime < cutoff:
+                stale_files += 1
+                stale_bytes += st.st_size
     return {
         "total_files": total_files,
         "total_mb": round(total_bytes / (1024 * 1024), 2),
@@ -91,18 +106,22 @@ def _prune_stale_backups(max_age_days: int, dry_run: bool = False) -> tuple[int,
         if not os.path.isdir(backup_dir):
             continue
         try:
-            for name in os.listdir(backup_dir):
-                path = os.path.join(backup_dir, name)
+            entries = os.listdir(backup_dir)
+        except OSError:
+            continue
+        for name in entries:
+            path = os.path.join(backup_dir, name)
+            try:
                 if not os.path.isfile(path):
                     continue
                 st = os.stat(path)
                 if st.st_mtime < cutoff:
-                    removed_files += 1
-                    reclaimed_bytes += st.st_size
                     if not dry_run:
                         os.remove(path)
-        except OSError:
-            continue
+                    removed_files += 1
+                    reclaimed_bytes += st.st_size
+            except OSError:
+                continue
     return removed_files, reclaimed_bytes
 
 

@@ -40,11 +40,22 @@ CSV_FIELDS = (
 )
 
 
+def _safe_mtime(path: str) -> tuple[float, str]:
+    try:
+        return (os.stat(path).st_mtime, path)
+    except OSError:
+        return (0.0, path)
+
+
 def _iter_conversation_transcripts(root: str, cutoff_mtime: float):
     """Yield (conversation_id, list_of_jsonl_paths) for each active conversation under brain root."""
     if not os.path.isdir(root):
         return
-    for cid in os.listdir(root):
+    try:
+        conv_ids = os.listdir(root)
+    except OSError:
+        return
+    for cid in conv_ids:
         log_dir = os.path.join(root, cid, ".system_generated", "logs")
         if not os.path.isdir(log_dir):
             continue
@@ -57,15 +68,18 @@ def _iter_conversation_transcripts(root: str, cutoff_mtime: float):
                 pass
             continue
 
-        chunks = sorted(glob.glob(os.path.join(log_dir, "chunks", "transcript_full", "*.jsonl")))
+        chunks = glob.glob(os.path.join(log_dir, "chunks", "transcript_full", "*.jsonl"))
+        if not chunks:
+            chunks = glob.glob(os.path.join(log_dir, "chunks", "transcript", "*.jsonl"))
         if not chunks:
             std_p = os.path.join(log_dir, "transcript.jsonl")
             if os.path.isfile(std_p) and os.path.getsize(std_p) > 0:
                 chunks = [std_p]
         if not chunks:
             continue
+        chunks.sort(key=_safe_mtime)
         try:
-            newest_mtime = max(os.path.getmtime(p) for p in chunks)
+            newest_mtime = max(os.stat(p).st_mtime for p in chunks)
             if newest_mtime >= cutoff_mtime:
                 yield cid, chunks
         except OSError:
@@ -80,7 +94,8 @@ def collect(
     by_tool: bool = False,
     top_tools: int = 10,
 ) -> None:
-    cutoff_mtime = time.time() - (max(1, days) + 2) * 86400
+    days = max(1, days)
+    cutoff_mtime = time.time() - (days + 2) * 86400
     by_day_surface = defaultdict(
         lambda: {
             "convs": set(),
@@ -127,26 +142,34 @@ def collect(
                                 d = json.loads(line)
                             except Exception:
                                 continue
-
-                            day = (d.get("created_at") or last_day)[:10]
-                            if day != "unknown":
-                                last_day = day
-
-                            tcs = d.get("tool_calls") or []
-                            if tcs and isinstance(tcs, list):
-                                last_tool = str((tcs[-1] or {}).get("name") or "")
-
-                            if d.get("type") == "GENERIC" and last_tool:
-                                sz = len(str(d.get("content") or ""))
-                                by_day_surface[(day, surface)]["tool_chars"][last_tool] += sz
-                                global_tool_chars[last_tool] += sz
-
-                            if not has_tok:
+                            if not isinstance(d, dict):
                                 continue
 
-                            in_t = int(d.get("input_tokens") or 0)
-                            ca_t = int(d.get("cache_read_tokens") or 0)
-                            out_t = int(d.get("output_tokens") or 0)
+                            try:
+                                raw_created = d.get("created_at")
+                                day = (str(raw_created) if raw_created is not None else last_day)[:10] or last_day
+                                if day != "unknown":
+                                    last_day = day
+
+                                tcs = d.get("tool_calls") or []
+                                if tcs and isinstance(tcs, list):
+                                    last_tc = tcs[-1]
+                                    if isinstance(last_tc, dict):
+                                        last_tool = str(last_tc.get("name") or "")
+
+                                if d.get("type") == "GENERIC" and last_tool:
+                                    sz = len(str(d.get("content") or ""))
+                                    by_day_surface[(day, surface)]["tool_chars"][last_tool] += sz
+                                    global_tool_chars[last_tool] += sz
+
+                                if not has_tok:
+                                    continue
+
+                                in_t = int(d.get("input_tokens") or 0)
+                                ca_t = int(d.get("cache_read_tokens") or 0)
+                                out_t = int(d.get("output_tokens") or 0)
+                            except (TypeError, ValueError, AttributeError):
+                                continue
                             ctx = in_t + ca_t
 
                             b = by_day_surface[(day, surface)]
@@ -234,9 +257,10 @@ def collect(
     if tot_steps:
         print("-" * len(header))
         grand = tot_in + tot_ca
+        tot_hit = (tot_ca / grand * 100.0) if grand else 0.0
         print(
             f"TOTAL ({days}d): steps={tot_steps:,d} | avg_ctx={(grand/tot_steps)/1000:.1f}k | "
-            f"uncached={tot_in:,d} ({tot_in//tot_steps:,d}/step) | hit={tot_ca/grand*100:.1f}% | "
+            f"uncached={tot_in:,d} ({tot_in//tot_steps:,d}/step) | hit={tot_hit:.1f}% | "
             f"cold_misses={tot_cold} ({tot_cold_tok:,d} tok) | >=160k={tot_hi/tot_steps*100:.1f}%"
         )
     else:
