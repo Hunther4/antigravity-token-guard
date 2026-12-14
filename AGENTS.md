@@ -17,34 +17,34 @@ This repository provides a **unified, zero-quality-loss 5-layer token-saving and
 ## Unified CLI (`bin/atg.py`)
 
 Prefer routing operations through the unified CLI:
-- `python bin/atg.py doctor [--json]` - Verify installation health (15 core checks).
-- `python bin/atg.py stats [--json] [--reset]` - Inspect live hook telemetry and estimated tokens saved.
-- `python bin/atg.py config [--json]` - Show effective thresholds, paths, and active environment overrides.
-- `python bin/atg.py test` - Run the full 50-check regression, 8-way concurrency stress, live Serena LSP probe, and real transcript replay suite.
-- `python bin/atg.py report [days] [--by-tool] [--top N] [--surface App|CLI|IDE|ACP] [--json|--csv]` - Audit daily token usage, cache hit rate, cold misses, and top tool payloads.
+- `python bin/atg.py doctor [--json]` - Verify installation health (16 core checks including runnable `hooks.json` Python path).
+- `python bin/atg.py stats [--json] [--reset]` - Inspect live hook telemetry (reads capped, commands bounded, duplicate searches/reads, TTL pre-warns, estimated tokens saved).
+- `python bin/atg.py config [--json]` - Show effective thresholds, paths, and active `ATG_*` / `TOKEN_GUARD_*` overrides.
+- `python bin/atg.py test` - Run the full 57-check regression, 8-way concurrency stress, live Serena LSP probe, and real transcript replay suite (works directly from a local checkout).
+- `python bin/atg.py report [days] [--by-tool] [--top N] [--surface App|CLI|IDE|ACP] [--json|--csv]` - Audit daily token usage, cache hit rate, cold-miss impact estimator, and top tool payloads (`--json --by-tool` returns structured `days`, `summary`, `cold_miss_impact`, `tools`).
 - `python bin/atg.py outline <file...> [--filter <substr>] [--max <N>] [--json]` - Emit compact `[Lstart-Lend]` maps for Python, Rust, TS/JS, Go, C/C++, C#, Java, Kotlin, Shell/PowerShell, SQL, JSON, JSONL, YAML, TOML, Markdown, unified diffs, and logs.
 - `python bin/atg.py run [--head N] [--tail N] [--timeout S] [--no-ansi-strip] -- <cmd...>` - Execute noisy build/test commands with ANSI-safe spam collapsing, middle-error preservation, spill logs, and exact exit-code propagation.
-- `python bin/atg.py compact [--dry-run] [--status [--json]] [--timeout 300] [--prune-backups-days 7]` - Silent background compaction & backup telemetry via `agy conversations compact`.
+- `python bin/atg.py compact [--dry-run] [--status [--json]] [--timeout 300] [--cooldown-hours 24] [--prune-backups-days 7]` - Silent locked background compaction, per-conversation cooldowns, and backup telemetry via `agy conversations compact`.
 - `python bin/atg.py serena [--trust "<glob>"] [--dry-run] [--check]` - Configure or drift-check `~/.serena/serena_config.yml` for REPL-only mode.
-- `python bin/atg.py statusline [--compact]` - Live CLI statusline formatter (supports native nested JSON & flat shorthand keys).
-- `python bin/atg.py version` - Print current semver (`v1.2.0`).
+- `python bin/atg.py statusline [--compact]` - Live CLI statusline formatter (supports native nested JSON, flat shorthand keys, and optional `idle_seconds` cache TTL cues).
+- `python bin/atg.py version` - Print current semver (`v1.3.0`).
 
 ## Component Map
 
 | File | Role |
 | :--- | :--- |
-| `bin/token_guard.py` | `PreInvocation` + `PreToolUse` hook with advisory file locking (`msvcrt`/`fcntl`), 200/250L & 16 KB caps, exact/sub-slice/contiguous-union duplicate dedupe, immediate edit-time cache invalidation, live telemetry counters, prefix-edit cache guard, chunked transcript fallback, and 0-token UI tips. |
+| `bin/token_guard.py` | `PreInvocation` + `PreToolUse` hook with advisory file locking (`msvcrt`/`fcntl`), 200/250L & 16 KB caps, exact/sub-slice/contiguous-union read dedupe, `run_command` auto-bounding, `grep_search`/`find_by_name` dedupe, immediate edit-time cache invalidation, expanded prefix-edit cache guard (`GEMINI.md`, `hooks.json`, `mcp_config.json`, `.mcp.json`, skills/rules), 4m warm-cache TTL pre-warnings, chunked transcript fallback, and 0-token UI tips. |
 | `bin/outline.py` | Multi-language AST/regex/schema/Shell/SQL/diff/log outliner with multi-file & `--json` support. |
 | `bin/run_bounded.py` | Bounded command runner with ANSI-safe error extraction, lossless `[xN repeated]` spam collapsing, and 7-day spill cleanup. |
-| `bin/token_report.py` | Multi-surface JSONL transcript auditor (`antigravity`, `antigravity-cli`, `antigravity-ide`, `antigravity-acp`, plus rotated `chunks/transcript_full/*.jsonl`) with `--json` and `--csv` export. |
-| `bin/idle_compact.py` | Silent background compactor + stale `conversations_precompact` backup pruner. |
-| `bin/statusline.py` | Live CLI statusline formatter (`ctx`, `cache%`, `/compact` nudges, `quota%`). |
+| `bin/token_report.py` | Multi-surface JSONL transcript auditor (`antigravity`, `antigravity-cli`, `antigravity-ide`, `antigravity-acp`, plus rotated `chunks/transcript_full/*.jsonl`) with Cold-Miss Impact estimator, `--json [--by-tool]`, and `--csv` export. |
+| `bin/idle_compact.py` | Silent locked background compactor with 24h per-conversation cooldowns + stale `conversations_precompact` backup pruner. |
+| `bin/statusline.py` | Live CLI statusline formatter (`ctx`, `cache%`, `/compact` nudges, cache TTL/cold cues, `quota%`). |
 | `bin/configure_serena.py` | Portable Serena MCP configurator (`repl_only_mode: true`, headless dashboard off). |
-| `bin/test_level2_suite.py` | Self-contained synthetic + live verification suite (50 checks). |
+| `bin/test_level2_suite.py` | Self-contained synthetic + live verification suite (57 checks, resolves scripts from `__file__`). |
 | `.github/workflows/ci.yml` | Cross-platform GitHub Actions CI matrix (Ubuntu, macOS, Windows x Python 3.10/3.12). |
 | `config/hooks.json` | Portable hook registration for `PreInvocation` and `PreToolUse`. |
 | `GEMINI.md` | Global Antigravity system ruleset. |
-| `install.py` / `install.ps1` / `install.sh` | Non-destructive cross-platform installer & `--uninstall` cleaner with automatic `.bak` backups and `hooks.json` merge. |
+| `install.py` / `install.ps1` / `install.sh` | Non-destructive cross-platform installer & `--uninstall` cleaner with timestamped `.bak.<ts>` backups, POSIX `python3` hook localization, and `hooks.json` merge. |
 
 ## Verification Workflow for Agents Modifying This Repo
 

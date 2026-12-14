@@ -55,6 +55,18 @@ def format_statusline(data: dict, compact: bool = False) -> str:
     elif ctx_now >= 160_000:
         parts.append("[/compact?]" if compact else "[>160k: /compact soon]")
 
+    idle_raw = data.get("idle_seconds")
+    if idle_raw is not None and ctx_now >= 80_000:
+        try:
+            idle_s = float(idle_raw)
+        except (TypeError, ValueError):
+            idle_s = 0.0
+        if idle_s >= 300:
+            parts.append("[cold!]" if compact else f"[cache:cold ~{ctx_now // 1000}k]")
+        elif idle_s >= 240:
+            rem = max(1, int(300 - idle_s))
+            parts.append(f"[ttl:{rem}s]" if compact else f"[cache:expiring {rem}s]")
+
     quota = data.get("quota") or {}
     quota_pct: float | None = None
     if isinstance(quota, dict) and quota:

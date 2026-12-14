@@ -1,13 +1,14 @@
-"""Level 2 deterministic PreInvocation + PreToolUse token-saving hook for Antigravity (App, IDE, CLI, ACP).
+"""Level 2 deterministic PreInvocation + PreToolUse token-saving & cache-protection hook for Antigravity (App, IDE, CLI, ACP).
 
 Automatic behaviors (100% quality-preserving, zero vision/binary interference, fail-open):
 1. PreInvocation:
    - Zero tokens added on normal turns (outputs {}).
    - Progressive tail scan (256 KB -> up to 2 MB) with chunked transcript fallback prevents tail-miss blind spots.
-   - Auto-resets crossed thresholds & read cache whenever context shrinks < 70% (after /compact).
+   - Auto-resets crossed thresholds & read/search caches whenever context shrinks < 70% (after /compact).
    - At 100k and 160k context tokens (once per cycle): UI-only user_markdown tip (systemMessage="", 0 model tokens).
    - At 240k and 360k context tokens (once per cycle): concise systemMessage + UI warning.
-   - Idle cache alert (>=80k context and >=5m idle, once per idle gap): UI-only /compact tip (0 model tokens).
+   - Cache TTL pre-warning (>=80k context and 4m-5m idle, once per idle gap): UI-only warning before 5m TTL expires.
+   - Idle cold-cache alert (>=80k context and >=5m idle, once per idle gap): UI-only /compact tip with cold-miss cost estimate (0 model tokens).
    - Auto-enables read-only Serena LSP on fresh "file tools only / no commands" worker briefs.
 2. PreToolUse:
    - invoke_subagent: appends concise-return reminder without changing model or effort.
@@ -18,11 +19,17 @@ Automatic behaviors (100% quality-preserving, zero vision/binary interference, f
        * Guards giant single-line files (>20 KB on one line) once with actionable guidance (immediate retry allowed).
        * Blocks accidental duplicate reads of unchanged exact, strictly contained, or contiguous-union slices within
          15 steps (allows immediate retry so no capability is ever lost).
+   - run_command:
+       * Auto-wraps simple, unchained noisy build/test/search commands (cargo, pytest, npm/pnpm/yarn test/build,
+         go test, dotnet, rg, grep, etc.) with lossless `run_bounded.py` so verbose logs don't bloat context
+         or inflate future cold misses (opt-out via ATG_AUTO_WRAP_COMMANDS=0).
+   - grep_search / find_by_name:
+       * Blocks identical duplicate searches within 15 steps once (allows immediate retry).
    - read_board: defaults omitted `limit` to 25 (when `seqs` is also omitted) to stop 45 KB board dumps.
-   - write_file / edit_file / replace_file_content / multi_replace_file_content:
+   - write_file / write_to_file / edit_file / replace_file_content / multi_replace_file_content:
        * Immediately invalidates cached read slices for the edited file (zero stale-cache false positives).
-       * Asks before editing global `~/.gemini/GEMINI.md` or `~/.gemini/config/*` mid-thread on >=80k chats
-         to prevent accidental 200k+ prompt-cache invalidation.
+       * Asks before editing global/workspace prefix configs (`GEMINI.md`, `hooks.json`, `mcp_config.json`,
+         `.mcp.json`, skills/rules) mid-thread on >=80k chats to prevent accidental 200k+ prompt-cache invalidation.
 """
 
 from datetime import datetime, timezone
@@ -33,23 +40,50 @@ import re
 import sys
 import time
 
+
+def _env_int(names: tuple[str, ...], default: int) -> int:
+    for name in names:
+        raw = os.environ.get(name)
+        if raw is not None and raw.strip() != "":
+            try:
+                return int(raw.strip())
+            except ValueError:
+                continue
+    return default
+
+
+def _env_bool(names: tuple[str, ...], default: bool) -> bool:
+    for name in names:
+        raw = os.environ.get(name)
+        if raw is not None and raw.strip() != "":
+            val = raw.strip().lower()
+            if val in ("1", "true", "yes", "on"):
+                return True
+            if val in ("0", "false", "no", "off"):
+                return False
+    return default
+
+
 SOFT_UI_THRESHOLDS = (100_000, 160_000)
 MODEL_THRESHOLDS = (240_000, 360_000)
 ALL_THRESHOLDS = SOFT_UI_THRESHOLDS + MODEL_THRESHOLDS
 
-IDLE_CACHE_THRESHOLD_TOKENS = int(os.environ.get("TOKEN_GUARD_IDLE_TOKENS", "80000"))
-IDLE_CACHE_TTL_SECONDS = int(os.environ.get("TOKEN_GUARD_IDLE_TTL_SECONDS", "300"))
+IDLE_CACHE_THRESHOLD_TOKENS = _env_int(("ATG_IDLE_TOKENS", "TOKEN_GUARD_IDLE_TOKENS"), 80_000)
+IDLE_CACHE_PREWARN_SECONDS = _env_int(("ATG_CACHE_WARM_WARN_SECONDS", "TOKEN_GUARD_CACHE_WARM_WARN_SECONDS"), 240)
+IDLE_CACHE_TTL_SECONDS = _env_int(("ATG_IDLE_GAP_SECONDS", "TOKEN_GUARD_IDLE_TTL_SECONDS"), 300)
 
-MAX_UNBOUNDED_FILE_LINES = int(os.environ.get("TOKEN_GUARD_MAX_UNBOUNDED_LINES", "250"))
-UNBOUNDED_CAP_LINES = int(os.environ.get("TOKEN_GUARD_UNBOUNDED_CAP_LINES", "200"))
-MAX_BOUNDED_SPAN_LINES = int(os.environ.get("TOKEN_GUARD_MAX_BOUNDED_SPAN", "250"))
-MAX_READ_BYTES = int(os.environ.get("TOKEN_GUARD_MAX_READ_BYTES", "16384"))
-MAX_SINGLE_LINE_BYTES = int(os.environ.get("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", "20480"))
+MAX_UNBOUNDED_FILE_LINES = _env_int(("ATG_MAX_UNBOUNDED_LINES", "TOKEN_GUARD_MAX_UNBOUNDED_LINES"), 250)
+UNBOUNDED_CAP_LINES = _env_int(("ATG_UNBOUNDED_CAP_LINES", "ATG_UNBOUNDED_MAX_LINES", "TOKEN_GUARD_UNBOUNDED_CAP_LINES"), 200)
+MAX_BOUNDED_SPAN_LINES = _env_int(("ATG_MAX_BOUNDED_SPAN", "ATG_EXPLICIT_MAX_LINES", "TOKEN_GUARD_MAX_BOUNDED_SPAN"), 250)
+MAX_READ_BYTES = _env_int(("ATG_MAX_READ_BYTES", "TOKEN_GUARD_MAX_READ_BYTES"), 16_384)
+MAX_SINGLE_LINE_BYTES = _env_int(("ATG_SINGLE_LINE_SPILL_BYTES", "TOKEN_GUARD_MAX_SINGLE_LINE_BYTES"), 20_480)
 
-READ_BOARD_DEFAULT_LIMIT = int(os.environ.get("TOKEN_GUARD_BOARD_LIMIT", "25"))
-PREFIX_PROTECT_TOKENS = int(os.environ.get("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", "80000"))
-DUP_READ_STEP_WINDOW = int(os.environ.get("TOKEN_GUARD_DUP_WINDOW", "15"))
+READ_BOARD_DEFAULT_LIMIT = _env_int(("ATG_BOARD_DEFAULT_LIMIT", "TOKEN_GUARD_BOARD_LIMIT"), 25)
+PREFIX_PROTECT_TOKENS = _env_int(("ATG_PREFIX_GUARD_CTX", "TOKEN_GUARD_PREFIX_PROTECT_TOKENS"), 80_000)
+DUP_READ_STEP_WINDOW = _env_int(("ATG_DUP_WINDOW", "TOKEN_GUARD_DUP_WINDOW"), 15)
+AUTO_WRAP_COMMANDS = _env_bool(("ATG_AUTO_WRAP_COMMANDS", "TOKEN_GUARD_AUTO_WRAP_COMMANDS"), True)
 MAX_TRACKED_READS = 40
+MAX_TRACKED_SEARCHES = 30
 
 INITIAL_TAIL_BYTES = 262_144
 MAX_TAIL_BYTES = 2_097_152
@@ -77,10 +111,40 @@ GEMINI_ROOT = os.path.normcase(
 )
 GEMINI_CONFIG_DIR = os.path.normcase(os.path.join(GEMINI_ROOT, "config"))
 GEMINI_GLOBAL_MD = os.path.normcase(os.path.join(GEMINI_ROOT, "GEMINI.md"))
+GEMINI_SKILLS_DIR = os.path.normcase(os.path.join(GEMINI_ROOT, "skills"))
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+RUN_BOUNDED_PATH = os.path.join(SCRIPT_DIR, "run_bounded.py")
+
+PREFIX_BASENAMES = frozenset({
+    "gemini.md",
+    "hooks.json",
+    "mcp_config.json",
+    ".mcp.json",
+})
+
+# Simple, unchained shell-safe command matcher (no pipes, redirects, quotes, subshells, or newlines)
+SAFE_SIMPLE_CMD_RE = re.compile(r"^[A-Za-z0-9_./:@=+-]+(?:\s+[A-Za-z0-9_./:@=+-]+)*$")
+NOISY_CMD_RE = re.compile(
+    r"^(?:"
+    r"cargo\s+(?:check|test|build|clippy|nextest|bench)\b"
+    r"|pytest\b"
+    r"|python(?:3)?\s+-m\s+(?:pytest|unittest)\b"
+    r"|(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+(?:test|build|lint|check|typecheck))\b"
+    r"|go\s+(?:test|build|vet)\b"
+    r"|dotnet\s+(?:build|test)\b"
+    r"|(?:mvn|gradle|gradlew|\./gradlew)\s+(?:test|build|check|verify)\b"
+    r"|make(?:\s+(?:test|check|build|all))?\b"
+    r"|(?:rg|grep|git\s+grep)\s+"
+    r")",
+    re.IGNORECASE,
+)
 
 STATE_PATH = os.environ.get(
-    "TOKEN_GUARD_STATE",
-    os.path.join(GEMINI_ROOT, "cache", "token_guard_state.json"),
+    "ATG_STATE",
+    os.environ.get(
+        "TOKEN_GUARD_STATE",
+        os.path.join(GEMINI_ROOT, "cache", "token_guard_state.json"),
+    ),
 )
 CONCISE_SUBAGENT_NOTE = (
     "\n\n[Token-Save Rule]: Return only concise findings with exact file paths "
@@ -274,27 +338,34 @@ def _save_state(state: dict) -> None:
 def _parse_conv_state(raw) -> dict:
     if isinstance(raw, dict):
         reads = raw.get("seen_reads")
+        searches = raw.get("seen_searches")
         return {
             "threshold": int(raw.get("threshold") or 0),
             "last_idle_ts": str(raw.get("last_idle_ts") or ""),
+            "last_prewarn_ts": str(raw.get("last_prewarn_ts") or ""),
             "last_ctx": int(raw.get("last_ctx") or 0),
             "seen_reads": reads if isinstance(reads, dict) else {},
+            "seen_searches": searches if isinstance(searches, dict) else {},
             "serena_brief_hint": bool(raw.get("serena_brief_hint", False)),
         }
     try:
         return {
             "threshold": int(raw or 0),
             "last_idle_ts": "",
+            "last_prewarn_ts": "",
             "last_ctx": 0,
             "seen_reads": {},
+            "seen_searches": {},
             "serena_brief_hint": False,
         }
     except Exception:
         return {
             "threshold": 0,
             "last_idle_ts": "",
+            "last_prewarn_ts": "",
             "last_ctx": 0,
             "seen_reads": {},
+            "seen_searches": {},
             "serena_brief_hint": False,
         }
 
@@ -345,6 +416,7 @@ def _handle_pre_invocation(payload: dict) -> dict:
                 new_floor = t
         conv_state["threshold"] = new_floor
         conv_state["seen_reads"] = {}
+        conv_state["seen_searches"] = {}
         last_notified = new_floor
         dirty = True
 
@@ -392,8 +464,16 @@ def _handle_pre_invocation(payload: dict) -> dict:
         and bool(last_ts)
         and last_ts != conv_state["last_idle_ts"]
     )
+    prewarn_hit = (
+        not idle_hit
+        and ctx_tokens >= IDLE_CACHE_THRESHOLD_TOKENS
+        and IDLE_CACHE_PREWARN_SECONDS > 0
+        and IDLE_CACHE_PREWARN_SECONDS <= idle_secs < IDLE_CACHE_TTL_SECONDS
+        and bool(last_ts)
+        and last_ts != conv_state["last_prewarn_ts"]
+    )
 
-    if not crossed and not idle_hit:
+    if not crossed and not idle_hit and not prewarn_hit:
         if dirty:
             state[conv_id] = conv_state
             _save_state(state)
@@ -409,11 +489,16 @@ def _handle_pre_invocation(payload: dict) -> dict:
         conv_state["last_idle_ts"] = last_ts
         if not crossed:
             _bump_stat(state, "idle_tips_emitted")
+    elif prewarn_hit:
+        conv_state["last_prewarn_ts"] = last_ts
+        if not crossed:
+            _bump_stat(state, "cache_prewarns_emitted")
     state[conv_id] = conv_state
     _save_state(state)
 
     model_label = model_from_log or model_hint or "current model"
     k_tokens = ctx_tokens // 1000
+    est_post_compact_k = max(15, int(k_tokens * 0.28))
     idle_note = (
         f" (idle ~{_format_duration(idle_secs)}; prompt cache likely cold)"
         if idle_hit
@@ -421,6 +506,25 @@ def _handle_pre_invocation(payload: dict) -> dict:
     )
 
     if not crossed:
+        if prewarn_hit:
+            rem_s = max(1, int(IDLE_CACHE_TTL_SECONDS - idle_secs))
+            return {
+                "injectSteps": [
+                    {
+                        "systemMessage": {
+                            "systemMessage": "",
+                            "metadata": {
+                                "user_markdown": (
+                                    f"> [!TIP] **Token Guard (Cache Warmth):** Context is **~{k_tokens}k tokens** "
+                                    f"(`{model_label}`) and idle **~{int(idle_secs)}s** (~{rem_s}s left in typical 5m cache TTL). "
+                                    "Send your next turn now to keep the cache warm, or run `/compact` to shrink any cold rebuild "
+                                    f"from ~{k_tokens}k to ~{est_post_compact_k}k tokens."
+                                )
+                            },
+                        }
+                    }
+                ]
+            }
         return {
             "injectSteps": [
                 {
@@ -429,8 +533,9 @@ def _handle_pre_invocation(payload: dict) -> dict:
                         "metadata": {
                             "user_markdown": (
                                 f"> [!TIP] **Token Guard:** Context is **~{k_tokens}k tokens** (`{model_label}`) "
-                                f"and idle **~{_format_duration(idle_secs)}** (prompt cache likely expired). "
-                                "Running `/compact` keeps this same conversation while shrinking the cold rebuild."
+                                f"and idle **~{_format_duration(idle_secs)}** (prompt cache likely expired — "
+                                f"est. cold rebuild **~{k_tokens}k uncached tok**). "
+                                f"Running `/compact` keeps this same conversation while shrinking the cold rebuild to **~{est_post_compact_k}k tok**."
                             )
                         },
                     }
@@ -535,7 +640,36 @@ def _is_global_prefix_config(path: str) -> bool:
     norm = os.path.normcase(os.path.abspath(path))
     if norm == GEMINI_GLOBAL_MD:
         return True
-    return norm.startswith(GEMINI_CONFIG_DIR + os.sep)
+    if norm.startswith(GEMINI_CONFIG_DIR + os.sep):
+        return True
+    if norm.startswith(GEMINI_SKILLS_DIR + os.sep):
+        return True
+    base = os.path.basename(norm).lower()
+    if base in PREFIX_BASENAMES or base == "skill.md":
+        return True
+    norm_fwd = norm.replace("\\", "/")
+    if "/.gemini/rules/" in norm_fwd or "/.agents/rules/" in norm_fwd or "/.agent/rules/" in norm_fwd:
+        return True
+    for surf in SURFACE_DIRS:
+        surf_mcp = os.path.normcase(os.path.join(GEMINI_ROOT, surf, "mcp_config.json"))
+        if norm == surf_mcp:
+            return True
+    return False
+
+
+def _maybe_wrap_noisy_command(cmd: str) -> str | None:
+    """Wrap simple, unchained noisy build/test/search commands in lossless run_bounded.py."""
+    if not AUTO_WRAP_COMMANDS or not cmd or not os.path.isfile(RUN_BOUNDED_PATH):
+        return None
+    stripped = cmd.strip()
+    if not stripped or "run_bounded.py" in stripped or "outline.py" in stripped:
+        return None
+    if not SAFE_SIMPLE_CMD_RE.match(stripped):
+        return None
+    if not NOISY_CMD_RE.match(stripped):
+        return None
+    py_exe = "python" if os.name == "nt" else "python3"
+    return f'{py_exe} "{RUN_BOUNDED_PATH}" -- {stripped}'
 
 
 def _invalidate_file_reads(seen: dict, norm_path: str) -> bool:
@@ -633,14 +767,75 @@ def _handle_pre_tool_use(payload: dict) -> dict:
             }
         return {"decision": "allow"}
 
-    if name in ("write_file", "edit_file", "replace_file_content", "multi_replace_file_content"):
-        path = str(args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile") or "")
+    if name == "run_command":
+        cmd_key = "CommandLine" if "CommandLine" in args else ("command" if "command" in args else "")
+        if cmd_key:
+            wrapped = _maybe_wrap_noisy_command(str(args.get(cmd_key) or ""))
+            if wrapped:
+                state = _load_state()
+                _bump_stat(state, "commands_bounded")
+                _save_state(state)
+                return {
+                    "decision": "allow",
+                    "overwrite": {cmd_key: wrapped},
+                }
+        return {"decision": "allow"}
+
+    if name in ("grep_search", "find_by_name"):
+        conv_id = str(payload.get("conversationId") or "")
+        step_idx_raw = payload.get("stepIdx")
+        if conv_id and isinstance(step_idx_raw, int):
+            sig_parts = [
+                name,
+                str(args.get("SearchPath") or args.get("SearchDirectory") or args.get("path") or ""),
+                str(args.get("Query") or args.get("Pattern") or args.get("query") or ""),
+                str(args.get("Includes") or args.get("Extensions") or ""),
+            ]
+            search_key = "|".join(sig_parts)
+            state = _load_state()
+            conv_state = _parse_conv_state(state.get(conv_id))
+            seen_s = conv_state["seen_searches"]
+            prev_s = seen_s.get(search_key)
+            if (
+                isinstance(prev_s, dict)
+                and 0 <= (step_idx_raw - int(prev_s.get("step", -999))) <= DUP_READ_STEP_WINDOW
+                and not prev_s.get("warned", False)
+            ):
+                prev_s["warned"] = True
+                seen_s[search_key] = prev_s
+                conv_state["seen_searches"] = seen_s
+                state[conv_id] = conv_state
+                _bump_stat(state, "dup_searches_blocked")
+                _save_state(state)
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Token Guard: Identical {name} query was just run recently and its results are already "
+                        "in active context. Narrow the query/path, reuse prior results, or retry once if files changed."
+                    ),
+                }
+            seen_s[search_key] = {"step": step_idx_raw, "warned": False}
+            if len(seen_s) > MAX_TRACKED_SEARCHES:
+                sorted_sk = sorted(seen_s.keys(), key=lambda k: int((seen_s[k] or {}).get("step", 0)))
+                for old_k in sorted_sk[:-MAX_TRACKED_SEARCHES]:
+                    seen_s.pop(old_k, None)
+            conv_state["seen_searches"] = seen_s
+            state[conv_id] = conv_state
+            _save_state(state)
+        return {"decision": "allow"}
+
+    if name in ("write_file", "write_to_file", "edit_file", "replace_file_content", "multi_replace_file_content"):
+        path = str(args.get("Path") or args.get("AbsolutePath") or args.get("TargetFile") or args.get("FilePath") or "")
         conv_id = str(payload.get("conversationId") or "")
         if path and conv_id:
             norm_path = os.path.normcase(os.path.abspath(path))
             state = _load_state()
             conv_state = _parse_conv_state(state.get(conv_id))
-            if _invalidate_file_reads(conv_state["seen_reads"], norm_path):
+            changed = _invalidate_file_reads(conv_state["seen_reads"], norm_path)
+            if conv_state["seen_searches"]:
+                conv_state["seen_searches"] = {}
+                changed = True
+            if changed:
                 state[conv_id] = conv_state
                 _save_state(state)
         if _is_global_prefix_config(path):
@@ -654,8 +849,8 @@ def _handle_pre_tool_use(payload: dict) -> dict:
                 return {
                     "decision": "ask",
                     "reason": (
-                        f"Token Guard: Editing global config ({os.path.basename(path)}) mid-thread "
-                        f"at ~{k_tok}k context invalidates the prompt cache and triggers a full cold rebuild. "
+                        f"Token Guard: Editing prompt-prefix config ({os.path.basename(path)}) mid-thread "
+                        f"at ~{k_tok}k context invalidates the prompt cache and triggers a ~{k_tok}k-token cold rebuild. "
                         "Approve if intentional, or make this edit in a fresh chat."
                     ),
                 }

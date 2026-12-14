@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 
-ATG_VERSION = "1.2.0"
+ATG_VERSION = "1.3.0"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -31,6 +31,18 @@ if SCRIPT_DIR not in sys.path:
 
 def _gemini_root() -> str:
     return os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
+
+
+def _extract_hook_python(hooks_dict: dict) -> str:
+    tg = hooks_dict.get("token-guard") or {}
+    for entry in tg.get("PreInvocation", []):
+        cmd = str((entry or {}).get("command") or "").strip()
+        if cmd:
+            if cmd.startswith('"'):
+                end_q = cmd.find('"', 1)
+                return cmd[1:end_q] if end_q > 1 else cmd
+            return cmd.split()[0]
+    return ""
 
 
 def _cmd_doctor(argv: list[str]) -> int:
@@ -64,6 +76,14 @@ def _cmd_doctor(argv: list[str]) -> int:
                 hd = json.load(fh)
             has_tg = "token-guard" in hd
             checks.append(("hooks.json valid & token-guard registered", has_tg, "ok" if has_tg else "missing token-guard key"))
+            if has_tg:
+                hook_py = _extract_hook_python(hd)
+                py_ok = bool(hook_py) and (os.path.isfile(hook_py) or bool(shutil.which(hook_py)))
+                checks.append((
+                    "hooks.json Python runner resolves on PATH",
+                    py_ok,
+                    f"{hook_py} -> ok" if py_ok else f"'{hook_py}' not found on PATH (re-run install.py)",
+                ))
         except Exception as exc:
             checks.append(("hooks.json valid JSON", False, str(exc)))
 
@@ -139,7 +159,11 @@ def _cmd_stats(argv: list[str]) -> int:
     args = parser.parse_args(argv)
 
     gemini_root = _gemini_root()
-    state_path = os.environ.get("TOKEN_GUARD_STATE") or os.path.join(gemini_root, "cache", "token_guard_state.json")
+    state_path = (
+        os.environ.get("ATG_STATE")
+        or os.environ.get("TOKEN_GUARD_STATE")
+        or os.path.join(gemini_root, "cache", "token_guard_state.json")
+    )
     state = {}
     if os.path.isfile(state_path):
         try:
@@ -173,10 +197,13 @@ def _cmd_stats(argv: list[str]) -> int:
         "reads_capped": int(raw_stats.get("reads_capped") or 0),
         "dup_reads_blocked": int(raw_stats.get("dup_reads_blocked") or 0),
         "single_line_blocked": int(raw_stats.get("single_line_blocked") or 0),
+        "commands_bounded": int(raw_stats.get("commands_bounded") or 0),
+        "dup_searches_blocked": int(raw_stats.get("dup_searches_blocked") or 0),
         "board_capped": int(raw_stats.get("board_capped") or 0),
         "subagents_annotated": int(raw_stats.get("subagents_annotated") or 0),
         "prefix_edits_guarded": int(raw_stats.get("prefix_edits_guarded") or 0),
         "ui_tips_emitted": int(raw_stats.get("ui_tips_emitted") or 0),
+        "cache_prewarns_emitted": int(raw_stats.get("cache_prewarns_emitted") or 0),
         "idle_tips_emitted": int(raw_stats.get("idle_tips_emitted") or 0),
         "model_warnings_emitted": int(raw_stats.get("model_warnings_emitted") or 0),
         "serena_hints_emitted": int(raw_stats.get("serena_hints_emitted") or 0),
@@ -195,11 +222,14 @@ def _cmd_stats(argv: list[str]) -> int:
     print(f"  Oversized reads capped: {summary['reads_capped']}")
     print(f"  Duplicate reads caught: {summary['dup_reads_blocked']}")
     print(f"  Single-line spills    : {summary['single_line_blocked']}")
+    print(f"  Noisy cmds auto-bound : {summary['commands_bounded']}")
+    print(f"  Duplicate searches    : {summary['dup_searches_blocked']}")
     print(f"  Board reads bounded   : {summary['board_capped']}")
     print(f"  Subagents annotated   : {summary['subagents_annotated']}")
     print(f"  Prefix edits guarded  : {summary['prefix_edits_guarded']}")
     print(
         f"  Alerts emitted        : {summary['ui_tips_emitted']} UI tips | "
+        f"{summary['cache_prewarns_emitted']} TTL pre-warns | "
         f"{summary['idle_tips_emitted']} idle tips | {summary['model_warnings_emitted']} >=240k warnings"
     )
     print(f"  Estimated saved       : ~{summary['est_tokens_saved']:,d} tokens ({lines_saved:,d} lines, {bytes_saved:,d} spill bytes)")
@@ -216,20 +246,27 @@ def _cmd_config(argv: list[str]) -> int:
     import token_guard as tg
 
     env_specs = [
-        ("TOKEN_GUARD_MAX_UNBOUNDED_LINES", tg.MAX_UNBOUNDED_FILE_LINES, 250),
-        ("TOKEN_GUARD_UNBOUNDED_CAP_LINES", tg.UNBOUNDED_CAP_LINES, 200),
-        ("TOKEN_GUARD_MAX_BOUNDED_SPAN", tg.MAX_BOUNDED_SPAN_LINES, 250),
-        ("TOKEN_GUARD_MAX_READ_BYTES", tg.MAX_READ_BYTES, 16384),
-        ("TOKEN_GUARD_MAX_SINGLE_LINE_BYTES", tg.MAX_SINGLE_LINE_BYTES, 20480),
-        ("TOKEN_GUARD_BOARD_LIMIT", tg.READ_BOARD_DEFAULT_LIMIT, 25),
-        ("TOKEN_GUARD_DUP_WINDOW", tg.DUP_READ_STEP_WINDOW, 15),
-        ("TOKEN_GUARD_IDLE_TOKENS", tg.IDLE_CACHE_THRESHOLD_TOKENS, 80000),
-        ("TOKEN_GUARD_IDLE_TTL_SECONDS", tg.IDLE_CACHE_TTL_SECONDS, 300),
-        ("TOKEN_GUARD_PREFIX_PROTECT_TOKENS", tg.PREFIX_PROTECT_TOKENS, 80000),
+        ("ATG_MAX_UNBOUNDED_LINES", ("ATG_MAX_UNBOUNDED_LINES", "TOKEN_GUARD_MAX_UNBOUNDED_LINES"), tg.MAX_UNBOUNDED_FILE_LINES, 250),
+        ("ATG_UNBOUNDED_CAP_LINES", ("ATG_UNBOUNDED_CAP_LINES", "ATG_UNBOUNDED_MAX_LINES", "TOKEN_GUARD_UNBOUNDED_CAP_LINES"), tg.UNBOUNDED_CAP_LINES, 200),
+        ("ATG_MAX_BOUNDED_SPAN", ("ATG_MAX_BOUNDED_SPAN", "ATG_EXPLICIT_MAX_LINES", "TOKEN_GUARD_MAX_BOUNDED_SPAN"), tg.MAX_BOUNDED_SPAN_LINES, 250),
+        ("ATG_MAX_READ_BYTES", ("ATG_MAX_READ_BYTES", "TOKEN_GUARD_MAX_READ_BYTES"), tg.MAX_READ_BYTES, 16384),
+        ("ATG_SINGLE_LINE_SPILL_BYTES", ("ATG_SINGLE_LINE_SPILL_BYTES", "TOKEN_GUARD_MAX_SINGLE_LINE_BYTES"), tg.MAX_SINGLE_LINE_BYTES, 20480),
+        ("ATG_BOARD_DEFAULT_LIMIT", ("ATG_BOARD_DEFAULT_LIMIT", "TOKEN_GUARD_BOARD_LIMIT"), tg.READ_BOARD_DEFAULT_LIMIT, 25),
+        ("ATG_DUP_WINDOW", ("ATG_DUP_WINDOW", "TOKEN_GUARD_DUP_WINDOW"), tg.DUP_READ_STEP_WINDOW, 15),
+        ("ATG_IDLE_TOKENS", ("ATG_IDLE_TOKENS", "TOKEN_GUARD_IDLE_TOKENS"), tg.IDLE_CACHE_THRESHOLD_TOKENS, 80000),
+        ("ATG_CACHE_WARM_WARN_SECONDS", ("ATG_CACHE_WARM_WARN_SECONDS", "TOKEN_GUARD_CACHE_WARM_WARN_SECONDS"), tg.IDLE_CACHE_PREWARN_SECONDS, 240),
+        ("ATG_IDLE_GAP_SECONDS", ("ATG_IDLE_GAP_SECONDS", "TOKEN_GUARD_IDLE_TTL_SECONDS"), tg.IDLE_CACHE_TTL_SECONDS, 300),
+        ("ATG_PREFIX_GUARD_CTX", ("ATG_PREFIX_GUARD_CTX", "TOKEN_GUARD_PREFIX_PROTECT_TOKENS"), tg.PREFIX_PROTECT_TOKENS, 80000),
+        ("ATG_AUTO_WRAP_COMMANDS", ("ATG_AUTO_WRAP_COMMANDS", "TOKEN_GUARD_AUTO_WRAP_COMMANDS"), tg.AUTO_WRAP_COMMANDS, True),
     ]
     thresholds = {
-        k: {"value": val, "default": default, "overridden": k in os.environ}
-        for k, val, default in env_specs
+        primary: {
+            "value": val,
+            "default": default,
+            "aliases": list(aliases),
+            "overridden": any(a in os.environ for a in aliases),
+        }
+        for primary, aliases, val, default in env_specs
     }
     payload = {
         "version": ATG_VERSION,
@@ -251,10 +288,10 @@ def _cmd_config(argv: list[str]) -> int:
     print(f"  Soft UI alerts        : {payload['soft_ui_thresholds']} (0 model tok)")
     print(f"  Model warnings        : {payload['model_thresholds']}")
     print(f"  Vision/binary bypass  : {payload['media_passthrough_extensions']} extensions")
-    print("\nThresholds (override via environment variables):")
+    print("\nThresholds (override via ATG_* or legacy TOKEN_GUARD_* env vars):")
     for k, info in thresholds.items():
         tag = " [env]" if info["overridden"] else ""
-        print(f"  {k:36s} = {info['value']}{tag}")
+        print(f"  {k:30s} = {info['value']}{tag}")
     return 0
 
 

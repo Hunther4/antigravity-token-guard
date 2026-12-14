@@ -12,6 +12,8 @@ Installs into `~/.gemini/` (or `$GEMINI_HOME`):
 """
 
 import argparse
+from datetime import datetime, timezone
+import glob
 import json
 import os
 import platform
@@ -33,16 +35,46 @@ BIN_SCRIPTS = (
 )
 
 
+def _backup_path(dst: str) -> str:
+    ts = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    return f"{dst}.bak.{ts}"
+
+
+def _portable_python_cmd() -> str:
+    if os.name == "nt":
+        return "python"
+    if shutil.which("python3"):
+        return "python3"
+    if shutil.which("python"):
+        return "python"
+    return f'"{sys.executable}"'
+
+
 def _copy_file(src: str, dst: str, backup: bool = False) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     if backup and os.path.isfile(dst):
         try:
             with open(src, "rb") as f_src, open(dst, "rb") as f_dst:
                 if f_src.read() != f_dst.read():
-                    shutil.copy2(dst, dst + ".bak")
+                    shutil.copy2(dst, _backup_path(dst))
         except OSError:
             pass
     shutil.copy2(src, dst)
+
+
+def _localize_hook_commands(hook_group: dict, py_cmd: str) -> dict:
+    """Replace leading `python ` in hook commands with the platform's runnable interpreter."""
+    data = json.loads(json.dumps(hook_group))
+    for entry in data.get("PreInvocation", []):
+        if isinstance(entry, dict) and str(entry.get("command") or "").startswith("python "):
+            entry["command"] = f"{py_cmd} " + entry["command"][len("python "):]
+    for group in data.get("PreToolUse", []):
+        if not isinstance(group, dict):
+            continue
+        for entry in group.get("hooks", []):
+            if isinstance(entry, dict) and str(entry.get("command") or "").startswith("python "):
+                entry["command"] = f"{py_cmd} " + entry["command"][len("python "):]
+    return data
 
 
 def _merge_hooks(hooks_src: str, hooks_dst: str) -> None:
@@ -56,11 +88,12 @@ def _merge_hooks(hooks_src: str, hooks_dst: str) -> None:
             if not isinstance(existing, dict):
                 existing = {}
         except Exception:
-            shutil.copy2(hooks_dst, hooks_dst + ".bak")
+            shutil.copy2(hooks_dst, _backup_path(hooks_dst))
             existing = {}
     else:
         existing = {}
-    existing["token-guard"] = new_hooks["token-guard"]
+    py_cmd = _portable_python_cmd()
+    existing["token-guard"] = _localize_hook_commands(new_hooks["token-guard"], py_cmd)
     with open(hooks_dst, "w", encoding="utf-8") as fh:
         json.dump(existing, fh, indent=2)
         fh.write("\n")
@@ -77,18 +110,18 @@ def _configure_statusline(gemini_root: str) -> None:
             if isinstance(loaded, dict):
                 data = loaded
         except Exception:
-            shutil.copy2(settings_path, settings_path + ".bak")
+            shutil.copy2(settings_path, _backup_path(settings_path))
 
     default_root = os.path.abspath(os.path.join(os.path.expanduser("~"), ".gemini"))
     is_default = os.path.normcase(os.path.abspath(gemini_root)) == os.path.normcase(default_root)
+    py_cmd = _portable_python_cmd()
     if is_default:
         if os.name == "nt":
             cmd = 'python "%USERPROFILE%\\.gemini\\antigravity-cli\\statusline.py"'
         else:
-            cmd = 'python3 "$HOME/.gemini/antigravity-cli/statusline.py"'
+            cmd = f'{py_cmd} "$HOME/.gemini/antigravity-cli/statusline.py"'
     else:
         sl_path = os.path.join(os.path.abspath(gemini_root), "antigravity-cli", "statusline.py")
-        py_cmd = "python" if os.name == "nt" else "python3"
         cmd = f'{py_cmd} "{sl_path}"'
 
     data["statusLine"] = {
@@ -171,10 +204,15 @@ def _uninstall(gemini_root: str) -> int:
             print(f"Warning: could not update {settings_p}: {exc}", file=sys.stderr)
 
     gem_md = os.path.join(gemini_root, "GEMINI.md")
-    gem_bak = gem_md + ".bak"
-    if os.path.isfile(gem_bak):
-        shutil.move(gem_bak, gem_md)
-        print("Restored previous GEMINI.md from GEMINI.md.bak.")
+    bak_candidates = sorted(
+        glob.glob(gem_md + ".bak*"),
+        key=lambda p: os.path.getmtime(p),
+        reverse=True,
+    )
+    if bak_candidates:
+        latest_bak = bak_candidates[0]
+        shutil.move(latest_bak, gem_md)
+        print(f"Restored previous GEMINI.md from {os.path.basename(latest_bak)}.")
     elif os.path.isfile(gem_md):
         os.remove(gem_md)
         removed += 1

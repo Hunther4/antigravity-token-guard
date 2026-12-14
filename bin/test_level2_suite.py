@@ -23,14 +23,18 @@ import time
 
 GEMINI_ROOT = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
 CONFIG_DIR = os.path.join(GEMINI_ROOT, "config")
-BIN_DIR = os.path.join(GEMINI_ROOT, "bin")
-STATE_PATH = os.environ.get("TOKEN_GUARD_STATE") or os.path.join(GEMINI_ROOT, "cache", "token_guard_state.json")
+BIN_DIR = os.path.dirname(os.path.abspath(__file__))
+STATE_PATH = (
+    os.environ.get("ATG_STATE")
+    or os.environ.get("TOKEN_GUARD_STATE")
+    or os.path.join(GEMINI_ROOT, "cache", "token_guard_state.json")
+)
 TOKEN_GUARD = os.path.join(BIN_DIR, "token_guard.py")
 OUTLINE_PY = os.path.join(BIN_DIR, "outline.py")
 RUN_BOUNDED = os.path.join(BIN_DIR, "run_bounded.py")
-STATUSLINE_PY = os.path.join(GEMINI_ROOT, "antigravity-cli", "statusline.py")
+STATUSLINE_PY = os.path.join(BIN_DIR, "statusline.py")
 if not os.path.isfile(STATUSLINE_PY):
-    STATUSLINE_PY = os.path.join(BIN_DIR, "statusline.py")
+    STATUSLINE_PY = os.path.join(GEMINI_ROOT, "antigravity-cli", "statusline.py")
 
 PASS = 0
 FAIL = 0
@@ -393,6 +397,116 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             "mcp(serena/*)" in sm_br.get("systemMessage", "") and r_br2 == {} and r_norm == {},
         )
 
+        # v1.3.0: run_command auto-wrapping for noisy commands (and passthrough for complex/safe commands)
+        r_cmd_noisy, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "cargo test --workspace"}},
+        })
+        r_cmd_piped, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "cargo test | head -n 20"}},
+        })
+        r_cmd_safe, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}},
+        })
+        wrapped_cmd = str((r_cmd_noisy.get("overwrite") or {}).get("CommandLine") or "")
+        check(
+            "run_command auto-wraps simple noisy commands with run_bounded.py & skips pipes/safe cmds",
+            "run_bounded.py" in wrapped_cmd and "cargo test --workspace" in wrapped_cmd
+            and "overwrite" not in r_cmd_piped and "overwrite" not in r_cmd_safe,
+        )
+
+        # v1.3.0: grep_search duplicate dedupe (denies 2nd identical search, allows retry)
+        conv_srch = "__test_search_dedupe__"
+        srch_payload = {
+            "hookEventName": "PreToolUse",
+            "conversationId": conv_srch,
+            "stepIdx": 10,
+            "toolCall": {"name": "grep_search", "args": {"SearchPath": tmp_dir, "Query": "SettingsPanel"}},
+        }
+        r_s1, _, _ = run_hook(srch_payload)
+        r_s2, _, _ = run_hook({**srch_payload, "stepIdx": 12})
+        r_s3, _, _ = run_hook({**srch_payload, "stepIdx": 13})
+        check(
+            "grep_search blocks duplicate search once & allows immediate retry",
+            r_s1.get("decision") == "allow" and r_s2.get("decision") == "deny" and r_s3.get("decision") == "allow",
+        )
+
+        # v1.3.0: expanded prefix-edit cache guard (write_to_file on antigravity/mcp_config.json & .mcp.json)
+        pref_dir = os.path.join(tmp_dir, "pref_sub")
+        os.makedirs(pref_dir, exist_ok=True)
+        t_pref = os.path.join(pref_dir, "transcript_full.jsonl")
+        with open(t_pref, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"input_tokens": 2000, "cache_read_tokens": 118000, "model": "test-model"}) + "\n")
+        mcp_cfg = os.path.join(GEMINI_ROOT, "antigravity", "mcp_config.json")
+        r_mcp, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_pref_mcp__",
+            "transcriptPath": t_pref,
+            "toolCall": {"name": "write_to_file", "args": {"TargetFile": mcp_cfg}},
+        })
+        proj_mcp = os.path.join(tmp_dir, ".mcp.json")
+        r_pmcp, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_pref_mcp__",
+            "transcriptPath": t_pref,
+            "toolCall": {"name": "edit_file", "args": {"Path": proj_mcp}},
+        })
+        check(
+            "Prefix-edit cache guard covers write_to_file on mcp_config.json and .mcp.json at >=80k",
+            r_mcp.get("decision") == "ask" and "120k" in str(r_mcp.get("reason") or "")
+            and r_pmcp.get("decision") == "ask",
+        )
+
+        # v1.3.0: 4m-5m warm-cache TTL pre-warning (0 model tokens)
+        prewarn_dir = os.path.join(tmp_dir, "prewarn_sub")
+        os.makedirs(prewarn_dir, exist_ok=True)
+        t_prewarn = os.path.join(prewarn_dir, "transcript_full.jsonl")
+        ts_260s_ago = (datetime.now(timezone.utc) - timedelta(seconds=260)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with open(t_prewarn, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"input_tokens": 4000, "cache_read_tokens": 92000, "created_at": ts_260s_ago}) + "\n")
+        r_pw1, _, _ = run_hook({
+            "hookEventName": "PreInvocation",
+            "conversationId": "__test_prewarn__",
+            "transcriptPath": t_prewarn,
+        })
+        r_pw2, _, _ = run_hook({
+            "hookEventName": "PreInvocation",
+            "conversationId": "__test_prewarn__",
+            "transcriptPath": t_prewarn,
+        })
+        pw_sm = (r_pw1.get("injectSteps") or [{}])[0].get("systemMessage", {})
+        pw_md = (pw_sm.get("metadata") or {}).get("user_markdown", "")
+        check(
+            "Warm-cache TTL pre-warning fires once at 4m-5m idle with 0 model tokens",
+            pw_sm.get("systemMessage") == "" and "Cache Warmth" in pw_md and r_pw2 == {},
+        )
+
+        # v1.3.0: ATG_* env var override works (ATG_AUTO_WRAP_COMMANDS=0)
+        env_no_wrap = os.environ.copy()
+        env_no_wrap["ATG_AUTO_WRAP_COMMANDS"] = "0"
+        p_nw = subprocess.run(
+            [sys.executable, TOKEN_GUARD],
+            input=json.dumps({
+                "hookEventName": "PreToolUse",
+                "conversationId": "__test_env_override__",
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "pytest -q"}},
+            }).encode("utf-8"),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env_no_wrap,
+            timeout=10,
+        )
+        nw_res = json.loads(p_nw.stdout.decode("utf-8", errors="replace") or "{}")
+        check(
+            "ATG_* env var overrides work (ATG_AUTO_WRAP_COMMANDS=0 disables command wrap)",
+            p_nw.returncode == 0 and nw_res.get("decision") == "allow" and "overwrite" not in nw_res,
+        )
+
         print("\n=== 2. CONCURRENCY & LATENCY STRESS TEST (8 parallel hooks, 4 workers) ===")
         def worker(i: int):
             return run_hook({
@@ -511,20 +625,23 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         ver_out = p_ver.stdout.decode("utf-8", errors="replace").strip()
         check("atg version prints semver", p_ver.returncode == 0 and "v" in ver_out, ver_out)
 
-        p_doc = subprocess.run([sys.executable, atg_py, "doctor", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        doc_ok = False
-        try:
-            doc_obj = json.loads(p_doc.stdout.decode("utf-8", errors="replace"))
-            doc_ok = bool(doc_obj.get("healthy")) and int(doc_obj.get("failures", 1)) == 0
-        except Exception:
+        if os.path.isfile(os.path.join(GEMINI_ROOT, "config", "hooks.json")):
+            p_doc = subprocess.run([sys.executable, atg_py, "doctor", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             doc_ok = False
-        check("atg doctor --json returns healthy structured payload", p_doc.returncode == 0 and doc_ok)
+            try:
+                doc_obj = json.loads(p_doc.stdout.decode("utf-8", errors="replace"))
+                doc_ok = bool(doc_obj.get("healthy")) and int(doc_obj.get("failures", 1)) == 0
+            except Exception:
+                doc_ok = False
+            check("atg doctor --json returns healthy structured payload", p_doc.returncode == 0 and doc_ok)
+        else:
+            print("  [SKIP] atg doctor --json (GEMINI_HOME not installed yet)")
 
         p_st = subprocess.run([sys.executable, atg_py, "stats", "--json"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         st_ok = False
         try:
             st_obj = json.loads(p_st.stdout.decode("utf-8", errors="replace"))
-            st_ok = "est_tokens_saved" in st_obj and "reads_capped" in st_obj
+            st_ok = "est_tokens_saved" in st_obj and "reads_capped" in st_obj and "commands_bounded" in st_obj
         except Exception:
             st_ok = False
         check("atg stats --json returns live telemetry payload", p_st.returncode == 0 and st_ok)
@@ -533,10 +650,14 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         cfg_ok = False
         try:
             cfg_obj = json.loads(p_cfg.stdout.decode("utf-8", errors="replace"))
-            cfg_ok = "thresholds" in cfg_obj and cfg_obj.get("media_passthrough_extensions", 0) >= 40
+            cfg_ok = (
+                "thresholds" in cfg_obj
+                and cfg_obj.get("media_passthrough_extensions", 0) >= 40
+                and "ATG_AUTO_WRAP_COMMANDS" in cfg_obj.get("thresholds", {})
+            )
         except Exception:
             cfg_ok = False
-        check("atg config --json returns effective thresholds", p_cfg.returncode == 0 and cfg_ok)
+        check("atg config --json returns effective thresholds & ATG_* aliases", p_cfg.returncode == 0 and cfg_ok)
 
     # Shell + SQL + multi-file outline.py tests
     sh_path = os.path.join(tmp_dir, "deploy.sh")
@@ -574,13 +695,22 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         p_ansi.returncode == 1 and "error[E0599]: no method named foo" in extracted_block and "\x1b[" not in extracted_block,
     )
 
-    # token_report.py --csv export
+    # token_report.py --csv export & --json --by-tool structured payload
     if os.path.isfile(report_py):
         p_csv = subprocess.run([sys.executable, report_py, "7", "--csv"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         csv_lines = p_csv.stdout.decode("utf-8", errors="replace").splitlines()
         check("token_report.py --csv emits valid CSV header", p_csv.returncode == 0 and bool(csv_lines) and csv_lines[0].startswith("day,surface,convs,steps,"))
 
-    # statusline.py flat shorthand + --compact HUD mode
+        p_bt = subprocess.run([sys.executable, report_py, "7", "--json", "--by-tool"], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        bt_ok = False
+        try:
+            bt_obj = json.loads(p_bt.stdout.decode("utf-8", errors="replace"))
+            bt_ok = isinstance(bt_obj, dict) and "days" in bt_obj and "tools" in bt_obj and "cold_miss_impact" in bt_obj
+        except Exception:
+            bt_ok = False
+        check("token_report.py --json --by-tool returns days, tools & cold_miss_impact", p_bt.returncode == 0 and bt_ok)
+
+    # statusline.py flat shorthand + --compact HUD mode + cache TTL cues
     if os.path.isfile(STATUSLINE_PY):
         sl_short = json.dumps({"context_tokens": 180000, "cache_hit_pct": 92, "quota_pct": 80}).encode("utf-8")
         p_slc = subprocess.run([sys.executable, STATUSLINE_PY, "--compact"], input=sl_short, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -591,6 +721,15 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
             slc_out,
         )
 
+        sl_cold = json.dumps({"context_tokens": 120000, "idle_seconds": 360}).encode("utf-8")
+        p_cold = subprocess.run([sys.executable, STATUSLINE_PY], input=sl_cold, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        cold_out = p_cold.stdout.decode("utf-8", errors="replace").strip()
+        check(
+            "statusline.py renders cache cold-miss cue when idle >= 300s",
+            p_cold.returncode == 0 and "[cache:cold ~120k]" in cold_out,
+            cold_out,
+        )
+
     # idle_compact.py --status --json
     ic_py = os.path.join(BIN_DIR, "idle_compact.py")
     if os.path.isfile(ic_py):
@@ -598,10 +737,15 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         ic_ok = False
         try:
             ic_obj = json.loads(p_ic.stdout.decode("utf-8", errors="replace"))
-            ic_ok = isinstance(ic_obj.get("backups"), dict) and "agy_detected" in ic_obj and "recent_logs" in ic_obj
+            ic_ok = (
+                isinstance(ic_obj.get("backups"), dict)
+                and "agy_detected" in ic_obj
+                and "recent_logs" in ic_obj
+                and "cooldown_conversations" in ic_obj
+            )
         except Exception:
             ic_ok = False
-        check("idle_compact.py --status --json returns backup & log telemetry", p_ic.returncode == 0 and ic_ok)
+        check("idle_compact.py --status --json returns backup, cooldown & log telemetry", p_ic.returncode == 0 and ic_ok)
 
     # configure_serena.py --check drift detection & tuning idempotency
     cs_py = os.path.join(BIN_DIR, "configure_serena.py")

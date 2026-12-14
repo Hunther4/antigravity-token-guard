@@ -1,23 +1,132 @@
 """Background idle conversation compactor using native `agy conversations compact`.
 
-Runs silently without popping up console windows, keeps native `--undo` backups intact,
-prunes stale precompact backups older than N days, and logs activity to `~/.gemini/logs/idle_compact.log`.
-Supports `--status` (with optional `--json`) to inspect backup footprint and recent log entries without compacting.
-Cross-platform: resolves `agy` / `agy.exe` from `~/.gemini/bin` or PATH.
+Features:
+- Runs silently without popping up console windows and enforces a single-instance advisory lock
+  so overlapping scheduled runs never pile up.
+- Tracks per-conversation cooldowns (`--cooldown-hours 24`) when a giant/uncompactable thread
+  times out or errors, then compacts remaining eligible conversations individually by ID so
+  one stuck chat never blocks compacting healthy threads.
+- Keeps native `--undo` backups intact, prunes stale precompact backups older than N days,
+  and logs activity to `~/.gemini/logs/idle_compact.log`.
+- Supports `--status` (with optional `--json`) to inspect backup footprint, active cooldowns,
+  and recent log entries without compacting.
 """
 
 import argparse
 from datetime import datetime, timezone
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import time
 
 GEMINI_ROOT = os.environ.get("GEMINI_HOME") or os.path.join(os.path.expanduser("~"), ".gemini")
 LOG_PATH = os.path.join(GEMINI_ROOT, "logs", "idle_compact.log")
+LOCK_PATH = os.path.join(GEMINI_ROOT, "cache", "idle_compact.lock")
+STATE_PATH = os.path.join(GEMINI_ROOT, "cache", "idle_compact_state.json")
 MAX_LOG_BYTES = 200_000
 SURFACES = ("antigravity", "antigravity-cli", "antigravity-ide", "antigravity-acp")
+
+UUID_LINE_RE = re.compile(r"^\s*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b")
+
+
+class _single_instance_lock:
+    """Non-blocking cross-platform single-instance lock."""
+
+    def __init__(self, path: str = LOCK_PATH) -> None:
+        self._path = path
+        self._fh = None
+        self.acquired = False
+
+    def __enter__(self):
+        try:
+            os.makedirs(os.path.dirname(self._path), exist_ok=True)
+            self._fh = open(self._path, "a+b")
+            if os.name == "nt":
+                import msvcrt
+                self._fh.seek(0)
+                msvcrt.locking(self._fh.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(self._fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.acquired = True
+        except OSError:
+            self.acquired = False
+            if self._fh is not None:
+                try:
+                    self._fh.close()
+                except Exception:
+                    pass
+                self._fh = None
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        if self._fh is None:
+            return
+        try:
+            if self.acquired:
+                if os.name == "nt":
+                    import msvcrt
+                    self._fh.seek(0)
+                    msvcrt.locking(self._fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(self._fh.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        try:
+            self._fh.close()
+        except Exception:
+            pass
+        self._fh = None
+        self.acquired = False
+
+
+def _load_cooldowns() -> dict[str, dict]:
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        raw = data.get("cooldowns") if isinstance(data, dict) else {}
+        return raw if isinstance(raw, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_cooldowns(cooldowns: dict[str, dict]) -> None:
+    os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+    tmp = f"{STATE_PATH}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"cooldowns": cooldowns}, fh, indent=2)
+        os.replace(tmp, STATE_PATH)
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+
+
+def _active_cooldowns(cooldowns: dict[str, dict], now: float | None = None) -> dict[str, dict]:
+    ts = time.time() if now is None else now
+    return {
+        cid: info
+        for cid, info in cooldowns.items()
+        if isinstance(info, dict) and float(info.get("until") or 0) > ts
+    }
+
+
+def _parse_matched_ids(dry_run_output: str) -> list[str]:
+    ids: list[str] = []
+    for line in dry_run_output.splitlines():
+        m = UUID_LINE_RE.match(line)
+        if m:
+            cid = m.group(1)
+            if cid not in ids:
+                ids.append(cid)
+    return ids
 
 
 def _find_agy_binary() -> str | None:
@@ -117,12 +226,32 @@ def _recent_log_lines(limit: int = 5) -> list[str]:
         return []
 
 
+def _run_agy(cmd: list[str], timeout_s: int) -> subprocess.CompletedProcess:
+    kwargs: dict = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.STDOUT,
+        "timeout": max(30, timeout_s),
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
+        )
+    return subprocess.run(cmd, **kwargs)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Silent background Antigravity conversation compactor")
     parser.add_argument("--dry-run", action="store_true", help="Preview conversations eligible for compaction")
-    parser.add_argument("--status", action="store_true", help="Show backup footprint and recent compaction log without running")
+    parser.add_argument("--status", action="store_true", help="Show backup footprint, cooldowns, and recent log without running")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (with --status)")
-    parser.add_argument("--timeout", type=int, default=300, help="Subprocess timeout in seconds (default: 300)")
+    parser.add_argument("--timeout", type=int, default=300, help="Per-conversation subprocess timeout in seconds (default: 300)")
+    parser.add_argument(
+        "--cooldown-hours",
+        type=float,
+        default=24.0,
+        help="Hours to skip a conversation after it fails or times out (default: 24, 0 to disable)",
+    )
     parser.add_argument(
         "--prune-backups-days",
         type=int,
@@ -133,9 +262,12 @@ def main() -> int:
 
     agy_bin = _find_agy_binary()
     if args.status:
+        active_cd = _active_cooldowns(_load_cooldowns())
         info = {
             "agy_detected": bool(agy_bin),
             "backups": _inspect_backups(args.prune_backups_days),
+            "cooldown_conversations": len(active_cd),
+            "cooldown_ids": list(active_cd.keys()),
             "log_exists": os.path.isfile(LOG_PATH),
             "recent_logs": _recent_log_lines(5),
         }
@@ -147,6 +279,7 @@ def main() -> int:
         print(f"  agy CLI detected   : {'yes' if info['agy_detected'] else 'no'}")
         print(f"  Precompact backups : {b['total_files']} file(s) ({b['total_mb']:.2f} MB)")
         print(f"  Stale (>{b['prune_threshold_days']}d)       : {b['stale_files']} file(s) ({b['stale_mb']:.2f} MB)")
+        print(f"  Active cooldowns   : {info['cooldown_conversations']} conversation(s)")
         if info["recent_logs"]:
             print("  Recent log entries :")
             for ln in info["recent_logs"]:
@@ -155,51 +288,90 @@ def main() -> int:
             print("  Recent log entries : (none)")
         return 0
 
-    if not agy_bin:
-        msg = f"ERROR: agy binary not found in {os.path.join(GEMINI_ROOT, 'bin')} or PATH"
-        _append_log(msg)
-        if args.dry_run:
-            print(msg, file=sys.stderr)
-        return 1
+    with _single_instance_lock() as lock:
+        if not lock.acquired:
+            msg = "SKIP: another idle_compact instance is already running"
+            if args.dry_run:
+                print(msg)
+            else:
+                _append_log(msg)
+            return 0
 
-    pruned_n, pruned_bytes = _prune_stale_backups(args.prune_backups_days, dry_run=args.dry_run)
-    if pruned_n > 0:
-        note = (
-            f"{'Would prune' if args.dry_run else 'Pruned'} {pruned_n} stale precompact backup(s) "
-            f"({pruned_bytes / (1024 * 1024):.1f} MB, >{args.prune_backups_days}d old)"
-        )
-        if args.dry_run:
-            print(note)
-        else:
-            _append_log(note)
+        if not agy_bin:
+            msg = f"ERROR: agy binary not found in {os.path.join(GEMINI_ROOT, 'bin')} or PATH"
+            _append_log(msg)
+            if args.dry_run:
+                print(msg, file=sys.stderr)
+            return 1
 
-    cmd = [agy_bin, "conversations", "compact", "--dry-run" if args.dry_run else "--yes"]
-    kwargs: dict = {
-        "stdout": subprocess.PIPE,
-        "stderr": subprocess.STDOUT,
-        "timeout": max(30, args.timeout),
-    }
-    if os.name == "nt":
-        kwargs["creationflags"] = (
-            getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
-        )
+        pruned_n, pruned_bytes = _prune_stale_backups(args.prune_backups_days, dry_run=args.dry_run)
+        if pruned_n > 0:
+            note = (
+                f"{'Would prune' if args.dry_run else 'Pruned'} {pruned_n} stale precompact backup(s) "
+                f"({pruned_bytes / (1024 * 1024):.1f} MB, >{args.prune_backups_days}d old)"
+            )
+            if args.dry_run:
+                print(note)
+            else:
+                _append_log(note)
 
-    try:
-        proc = subprocess.run(cmd, **kwargs)
-        out = proc.stdout.decode("utf-8", errors="replace").strip()
-        summary = " | ".join(line.strip() for line in out.splitlines()[:6])
+        # Probe eligible conversations first so cooled-down giant chats never block other threads
+        try:
+            probe = _run_agy([agy_bin, "conversations", "compact", "--dry-run"], timeout_s=min(args.timeout, 120))
+            probe_out = probe.stdout.decode("utf-8", errors="replace").strip()
+        except Exception as exc:
+            _append_log(f"EXCEPTION during dry-run probe: {exc}")
+            if args.dry_run:
+                print(f"EXCEPTION: {exc}", file=sys.stderr)
+            return 1
+
+        matched_ids = _parse_matched_ids(probe_out)
+        cooldowns = _active_cooldowns(_load_cooldowns())
+        eligible_ids = [cid for cid in matched_ids if cid not in cooldowns]
+        skipped_cd = [cid for cid in matched_ids if cid in cooldowns]
+
         if args.dry_run:
-            print(out)
-        else:
-            if "0 conversation" not in out.lower() and "no conversation" not in out.lower() and out:
-                _append_log(f"exit={proc.returncode} {summary}")
-        return proc.returncode
-    except Exception as exc:
-        _append_log(f"EXCEPTION: {exc}")
-        if args.dry_run:
-            print(f"EXCEPTION: {exc}", file=sys.stderr)
-        return 1
+            print(probe_out)
+            if skipped_cd:
+                print(f"\n[idle_compact] Skipping {len(skipped_cd)} conversation(s) in cooldown: {', '.join(skipped_cd)}")
+            return probe.returncode
+
+        if not matched_ids:
+            return probe.returncode
+
+        if not eligible_ids:
+            _append_log(f"SKIP: {len(skipped_cd)} matched conversation(s) in cooldown")
+            return 0
+
+        overall_rc = 0
+        for cid in eligible_ids:
+            try:
+                proc = _run_agy([agy_bin, "conversations", "compact", "--yes", cid], timeout_s=args.timeout)
+                out = proc.stdout.decode("utf-8", errors="replace").strip()
+                summary = " | ".join(line.strip() for line in out.splitlines()[:4])
+                if proc.returncode != 0:
+                    overall_rc = proc.returncode
+                    if args.cooldown_hours > 0:
+                        cooldowns[cid] = {
+                            "until": time.time() + (args.cooldown_hours * 3600.0),
+                            "reason": f"exit={proc.returncode}",
+                        }
+                        _save_cooldowns(cooldowns)
+                if out:
+                    _append_log(f"id={cid[:8]} exit={proc.returncode} {summary}")
+            except subprocess.TimeoutExpired:
+                overall_rc = 1
+                if args.cooldown_hours > 0:
+                    cooldowns[cid] = {
+                        "until": time.time() + (args.cooldown_hours * 3600.0),
+                        "reason": f"timeout>{args.timeout}s",
+                    }
+                    _save_cooldowns(cooldowns)
+                _append_log(f"id={cid[:8]} TIMEOUT after {args.timeout}s (cooldown {args.cooldown_hours:.0f}h)")
+            except Exception as exc:
+                overall_rc = 1
+                _append_log(f"id={cid[:8]} EXCEPTION: {exc}")
+        return overall_rc
 
 
 if __name__ == "__main__":

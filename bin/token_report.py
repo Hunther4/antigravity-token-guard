@@ -189,8 +189,64 @@ def collect(
                 "top_tool": s["tool_chars"].most_common(1)[0][0] if s["tool_chars"] else "-",
             })
 
+    tot_steps = sum(r["steps"] for r in rows)
+    tot_in = sum(r["uncached"] for r in rows)
+    tot_ca = sum(r["cached"] for r in rows)
+    tot_cold = sum(r["cold_miss"] for r in rows)
+    tot_cold_tok = sum(r["cold_tokens"] for r in rows)
+    tot_hi_steps = sum(
+        by_day_surface[(r["day"], r["surface"])]["hi160"] for r in rows
+    )
+    avg_cold_tok = round(tot_cold_tok / tot_cold) if tot_cold else 0
+    cold_share_pct = round((tot_cold_tok / tot_in * 100.0), 1) if tot_in else 0.0
+    # Estimate cold-miss tokens if average cold miss is kept at <=50k via /compact + bounding
+    lean_cold_target = 50_000
+    est_lean_cold_tok = sum(
+        min(avg_cold_tok, lean_cold_target) for _ in range(tot_cold)
+    )
+    est_cold_savings = max(0, tot_cold_tok - est_lean_cold_tok)
+
     if as_json:
-        print(json.dumps(rows, indent=2))
+        if by_tool:
+            tools_payload = [
+                {
+                    "tool": tool_name,
+                    "chars": chars,
+                    "est_tokens": chars // 4,
+                }
+                for tool_name, chars in global_tool_chars.most_common(max(1, top_tools))
+            ]
+            grand = tot_in + tot_ca
+            print(
+                json.dumps(
+                    {
+                        "days": rows,
+                        "summary": {
+                            "window_days": days,
+                            "steps": tot_steps,
+                            "avg_ctx": round(grand / tot_steps) if tot_steps else 0,
+                            "uncached": tot_in,
+                            "unc_per_step": round(tot_in / tot_steps) if tot_steps else 0,
+                            "cached": tot_ca,
+                            "hit_pct": round((tot_ca / grand * 100.0), 1) if grand else 0.0,
+                            "cold_misses": tot_cold,
+                            "cold_tokens": tot_cold_tok,
+                            "hi160_pct": round((tot_hi_steps / tot_steps * 100.0), 1) if tot_steps else 0.0,
+                        },
+                        "cold_miss_impact": {
+                            "cold_misses": tot_cold,
+                            "cold_tokens": tot_cold_tok,
+                            "avg_tokens_per_cold_miss": avg_cold_tok,
+                            "pct_of_uncached_burn": cold_share_pct,
+                            "est_savings_at_50k_ctx": est_cold_savings,
+                        },
+                        "tools": tools_payload,
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(json.dumps(rows, indent=2))
         return
 
     if as_csv:
@@ -207,7 +263,6 @@ def collect(
     print(header)
     print("-" * len(header))
 
-    tot_steps = tot_in = tot_ca = tot_out = tot_cold = tot_cold_tok = tot_hi = 0
     for day in all_days:
         for surface, _ in active_surfaces:
             s = by_day_surface.get((day, surface))
@@ -223,13 +278,6 @@ def collect(
                 f"{day:10s} | {surface:4s} | {len(s['convs']):4d} | {s['steps']:5d} | {avg_ctx_k:6.1f}k | "
                 f"{s['in']:10,d} | {unc_st:6,d} | {hit:4.1f}% | {s['cold_miss']:4d} | {hi_pct:5.1f}% | {top_t[:12]:12s}"
             )
-            tot_steps += s["steps"]
-            tot_in += s["in"]
-            tot_ca += s["cache"]
-            tot_out += s["out"]
-            tot_cold += s["cold_miss"]
-            tot_cold_tok += s["cold_tokens"]
-            tot_hi += s["hi160"]
 
     if tot_steps:
         print("-" * len(header))
@@ -237,8 +285,18 @@ def collect(
         print(
             f"TOTAL ({days}d): steps={tot_steps:,d} | avg_ctx={(grand/tot_steps)/1000:.1f}k | "
             f"uncached={tot_in:,d} ({tot_in//tot_steps:,d}/step) | hit={tot_ca/grand*100:.1f}% | "
-            f"cold_misses={tot_cold} ({tot_cold_tok:,d} tok) | >=160k={tot_hi/tot_steps*100:.1f}%"
+            f"cold_misses={tot_cold} ({tot_cold_tok:,d} tok) | >=160k={tot_hi_steps/tot_steps*100:.1f}%"
         )
+        if tot_cold > 0:
+            print(
+                f"COLD-MISS IMPACT: {tot_cold} cold misses = {tot_cold_tok:,d} uncached tok "
+                f"({cold_share_pct:.1f}% of uncached burn, avg {avg_cold_tok/1000:.1f}k/miss)"
+                + (
+                    f" -> keeping avg ctx <=50k saves ~{est_cold_savings:,d} cold-miss tok"
+                    if est_cold_savings > 0
+                    else " -> cold misses already lean (<=50k avg)"
+                )
+            )
     else:
         print("(No transcript token records found in the requested window)")
 
