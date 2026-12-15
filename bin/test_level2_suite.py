@@ -458,9 +458,16 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}},
         })
         wrapped_cmd = str((r_cmd_noisy.get("overwrite") or {}).get("CommandLine") or "")
+        abs_py = os.path.abspath(sys.executable) if sys.executable else ""
+        uses_expected_py = (
+            abs_py in wrapped_cmd
+            if (abs_py and (" " not in abs_py or os.name != "nt"))
+            else wrapped_cmd.startswith("python " if os.name == "nt" else "python3 ")
+        )
         check(
             "run_command auto-wraps simple noisy commands with run_bounded.py & skips pipes/safe cmds",
             "run_bounded.py" in wrapped_cmd and "cargo test --workspace" in wrapped_cmd
+            and uses_expected_py
             and "overwrite" not in r_cmd_piped and "overwrite" not in r_cmd_safe,
         )
 
@@ -999,6 +1006,47 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         "run_bounded.py returns exit 127 on missing executable",
         p_enoent.returncode == 127,
         f"rc={p_enoent.returncode}",
+    )
+
+    if os.name == "nt":
+        shim_dir = os.path.join(tmp_dir, "win_shims")
+        os.makedirs(shim_dir, exist_ok=True)
+        shim_path = os.path.join(shim_dir, "atg_fake_npm.cmd")
+        with open(shim_path, "w", encoding="utf-8") as fh:
+            fh.write("@echo off\r\necho SHIM_OK %1\r\n")
+        shim_env = dict(os.environ)
+        shim_env["PATH"] = shim_dir + os.pathsep + shim_env.get("PATH", "")
+        p_shim = subprocess.run(
+            [sys.executable, RUN_BOUNDED, "--", "atg_fake_npm", "test"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=shim_env,
+        )
+        out_shim = p_shim.stdout.decode("utf-8", errors="replace").strip()
+        check(
+            "run_bounded.py resolves Windows .cmd shims in -- <cmd> mode",
+            p_shim.returncode == 0 and "SHIM_OK test" in out_shim,
+            f"rc={p_shim.returncode} out={out_shim}",
+        )
+
+    child_sleep_py = (
+        "import subprocess,sys,time;"
+        "subprocess.Popen([sys.executable,'-c','import time; time.sleep(15)']);"
+        "time.sleep(15)"
+    )
+    timeout_cmd = f'"{sys.executable}" -c "{child_sleep_py}"'
+    t_to0 = time.monotonic()
+    p_to = subprocess.run(
+        [sys.executable, RUN_BOUNDED, "--timeout", "1", "-c", timeout_cmd],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=10,
+    )
+    to_elapsed = time.monotonic() - t_to0
+    check(
+        "run_bounded.py --timeout kills child process tree cleanly without hanging",
+        p_to.returncode == 124 and to_elapsed < 5.0,
+        f"rc={p_to.returncode} elapsed={to_elapsed:.2f}s",
     )
 
     # v1.3.1 (Issue #2): outline.py Python AST walks if/try/with + posonly/kwonly args, skips fallback on .txt
