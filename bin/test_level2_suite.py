@@ -446,21 +446,37 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
         )
 
         # v1.3.0: run_command auto-wrapping for noisy commands (and passthrough for complex/safe commands)
+        # Create isolated executable shims on PATH so auto-wrap tests verify real binary resolution
+        # across Windows/macOS/Linux regardless of whether cargo/rg/pytest are globally installed.
+        shim_dir = os.path.join(tmp_dir, "shim_bin")
+        os.makedirs(shim_dir, exist_ok=True)
+        for tool_name in ("cargo", "rg", "pytest"):
+            if os.name == "nt":
+                sp = os.path.join(shim_dir, f"{tool_name}.cmd")
+                with open(sp, "w", encoding="utf-8") as fh:
+                    fh.write("@echo off\r\necho ok\r\n")
+            else:
+                sp = os.path.join(shim_dir, tool_name)
+                with open(sp, "w", encoding="utf-8") as fh:
+                    fh.write("#!/bin/sh\necho ok\n")
+                os.chmod(sp, 0o755)
+        shim_env = {"PATH": shim_dir + os.pathsep + os.environ.get("PATH", "")}
+
         r_cmd_noisy, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": "cargo test --workspace"}},
-        })
+        }, env_extra=shim_env)
         r_cmd_piped, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": "cargo test | head -n 20"}},
-        })
+        }, env_extra=shim_env)
         r_cmd_safe, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": "git status"}},
-        })
+        }, env_extra=shim_env)
         wrapped_cmd = str((r_cmd_noisy.get("overwrite") or {}).get("CommandLine") or "")
         abs_py = os.path.abspath(sys.executable) if sys.executable else ""
         uses_expected_py = (
@@ -480,32 +496,32 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": r'rg -n "foo|bar" "D:\my project\src"'}},
-        })
+        }, env_extra=shim_env)
         r_cmd_q2, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": 'pytest -k "test_alpha or test_beta"'}},
-        })
+        }, env_extra=shim_env)
         r_cmd_bad1, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": 'rg -n "$(whoami)" src'}},
-        })
+        }, env_extra=shim_env)
         r_cmd_bad2, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": r'rg -n "foo" "D:\dir\"'}},
-        })
+        }, env_extra=shim_env)
         r_cmd_bad3, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": 'rg -n "" src'}},
-        })
+        }, env_extra=shim_env)
         r_cmd_bad4, _, _ = run_hook({
             "hookEventName": "PreToolUse",
             "conversationId": "__test_cmd_conv__",
             "toolCall": {"name": "run_command", "args": {"CommandLine": 'rg -n "foo" > out.txt'}},
-        })
+        }, env_extra=shim_env)
         w_q1 = str((r_cmd_q1.get("overwrite") or {}).get("CommandLine") or "")
         w_q2 = str((r_cmd_q2.get("overwrite") or {}).get("CommandLine") or "")
         check(
@@ -516,6 +532,40 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             and "overwrite" not in r_cmd_bad2
             and "overwrite" not in r_cmd_bad3
             and "overwrite" not in r_cmd_bad4,
+        )
+
+        # v1.3.3: run_command skips wrapping when binary does not exist on PATH (prevents WinError 2 on missing rg / aliases)
+        empty_path_dir = os.path.join(tmp_dir, "empty_path")
+        os.makedirs(empty_path_dir, exist_ok=True)
+        r_cmd_missing, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": "rg -n needle src"}},
+        }, env_extra={"PATH": empty_path_dir})
+        check(
+            "run_command skips wrapping unavailable binaries not on PATH (avoids WinError 2)",
+            r_cmd_missing.get("decision") == "allow" and "overwrite" not in r_cmd_missing,
+        )
+
+        # v1.3.3: transcript discovery falls through empty earlier surface logs/ dir to populated CLI surface
+        surf_root = os.path.join(tmp_dir, "multi_surface_home")
+        empty_app_logs = os.path.join(surf_root, "antigravity", "brain", "conv-surf-1", ".system_generated", "logs")
+        cli_logs = os.path.join(surf_root, "antigravity-cli", "brain", "conv-surf-1", ".system_generated", "logs")
+        os.makedirs(empty_app_logs, exist_ok=True)
+        os.makedirs(cli_logs, exist_ok=True)
+        with open(os.path.join(cli_logs, "transcript_full.jsonl"), "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({"input_tokens": 12000, "cache_read_tokens": 98000, "model": "test-model"}) + "\n")
+        r_surf, _, _ = run_hook({
+            "hookEventName": "PreInvocation",
+            "conversationId": "conv-surf-1",
+            "transcriptPath": "",
+        }, env_extra={"GEMINI_HOME": surf_root})
+        surf_steps = r_surf.get("injectSteps") or []
+        surf_md = (surf_steps[0].get("systemMessage", {}).get("metadata", {}).get("user_markdown", "")) if surf_steps else ""
+        check(
+            "transcript lookup falls through empty earlier surface directory to populated surface",
+            "110k" in surf_md,
+            surf_md[:80],
         )
 
         # v1.3.0: grep_search duplicate dedupe (denies 2nd identical search, allows retry)
@@ -1151,6 +1201,23 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         "run_bounded.py --timeout kills child process tree cleanly without hanging",
         p_to.returncode == 124 and to_elapsed < 5.0,
         f"rc={p_to.returncode} elapsed={to_elapsed:.2f}s",
+    )
+
+    # v1.3.3: run_bounded.py streams >128KB newline-free blob in bounded chunks and spills verbatim
+    blob_cmd = f'"{sys.executable}" -c "import sys; sys.stdout.write(\'A\' * 260000)"'
+    p_blob = subprocess.run([sys.executable, RUN_BOUNDED, "--max-chars", "2000", "-c", blob_cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    out_blob = p_blob.stdout.decode("utf-8", errors="replace")
+    m_blob = re.search(r"Output spilled to (.+?) \(", out_blob)
+    blob_spill_ok = bool(m_blob and os.path.isfile(m_blob.group(1)) and os.path.getsize(m_blob.group(1)) == 260000)
+    if m_blob and os.path.isfile(m_blob.group(1)):
+        try:
+            os.remove(m_blob.group(1))
+        except OSError:
+            pass
+    check(
+        "run_bounded.py streams 260KB newline-free blob in bounded chunks & spills verbatim",
+        p_blob.returncode == 0 and len(out_blob) <= 2000 and blob_spill_ok,
+        f"rc={p_blob.returncode} out_len={len(out_blob)} spill_ok={blob_spill_ok}",
     )
 
     # v1.3.1 (Issue #2): outline.py Python AST walks if/try/with + posonly/kwonly args, skips fallback on .txt

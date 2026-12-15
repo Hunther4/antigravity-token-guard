@@ -40,6 +40,7 @@ ERR_RE = re.compile(
 
 MAX_SUMMARY_LINE_CHARS = 400
 MIN_SUMMARY_BUDGET = 512
+MAX_READLINE_BYTES = 131_072
 
 
 def _trunc_line(line: str, limit: int = MAX_SUMMARY_LINE_CHARS) -> str:
@@ -243,10 +244,15 @@ def main() -> int:
 
     try:
         assert proc.stdout is not None
-        for raw_bytes in proc.stdout:
+        prev_ended_nl = True
+        while True:
+            raw_bytes = proc.stdout.readline(MAX_READLINE_BYTES)
+            if not raw_bytes:
+                break
             chunk = raw_bytes.decode("utf-8", errors="replace")
             total_chars += len(chunk)
-            ended_with_nl = chunk.endswith(("\n", "\r"))
+            chunk_ended_nl = chunk.endswith(("\n", "\r"))
+            ended_with_nl = chunk_ended_nl
             if max_chars > 0:
                 recent_raw_tail.append(chunk)
                 recent_raw_chars += len(chunk)
@@ -264,18 +270,23 @@ def main() -> int:
                 assert spill_fh is not None
                 spill_fh.write(chunk)
 
-            line_no_nl = chunk.rstrip("\r\n")
-            total_lines += 1
-            deduper.feed(line_no_nl)
+            if prev_ended_nl:
+                line_no_nl = chunk.rstrip("\r\n")
+                total_lines += 1
+                deduper.feed(line_no_nl)
 
-            if total_lines <= head_limit:
-                head.append(_trunc_line(line_no_nl))
+                if total_lines <= head_limit:
+                    head.append(_trunc_line(line_no_nl))
+                else:
+                    tail.append((total_lines, _trunc_line(line_no_nl)))
+                    if len(mid_err_candidates) < MAX_ERR_LINES + tail_limit:
+                        candidate = _strip_ansi(line_no_nl) if strip_ansi else line_no_nl
+                        if ERR_RE.search(candidate):
+                            mid_err_candidates.append((total_lines, f"L{total_lines}: {candidate[:220]}"))
             else:
-                tail.append((total_lines, _trunc_line(line_no_nl)))
-                if len(mid_err_candidates) < MAX_ERR_LINES + tail_limit:
-                    candidate = _strip_ansi(line_no_nl) if strip_ansi else line_no_nl
-                    if ERR_RE.search(candidate):
-                        mid_err_candidates.append((total_lines, f"L{total_lines}: {candidate[:220]}"))
+                # Continuation chunk of an oversized (>128 KB) newline-free line: already spilled verbatim.
+                deduper.overflowed = True
+            prev_ended_nl = chunk_ended_nl
         proc.wait()
     finally:
         if timer is not None:

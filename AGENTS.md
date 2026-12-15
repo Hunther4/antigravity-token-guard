@@ -20,14 +20,14 @@ Prefer routing operations through the unified CLI:
 - `python bin/atg.py doctor [--json]` - Verify installation health (18 core checks including `_common.py`, `PreToolUse` fail-open smoke test, and runnable `hooks.json` Python path).
 - `python bin/atg.py stats [--json] [--reset]` - Inspect live hook telemetry (reads capped, high-noise reads blocked, commands bounded, duplicate searches/reads, TTL pre-warns, estimated tokens saved).
 - `python bin/atg.py config [--json]` - Show effective thresholds, cache/stats paths, and active `ATG_*` / `TOKEN_GUARD_*` overrides.
-- `python bin/atg.py test` - Run the full 72-check regression, 8-way concurrency stress, live Serena LSP probe, and real transcript replay suite (works directly from a local checkout).
+- `python bin/atg.py test` - Run the full 75-check regression, 8-way concurrency stress, live Serena LSP probe, and real transcript replay suite (works directly from a local checkout).
 - `python bin/atg.py report [days] [--by-tool] [--top N] [--surface App|CLI|IDE|ACP] [--json|--csv]` - Audit daily token usage, cache hit rate, cold-miss impact estimator, and top tool payloads (`--json --by-tool` returns structured `days`, `summary`, `cold_miss_impact`, `tools`).
 - `python bin/atg.py outline <file...> [--filter <substr>] [--max <N>] [--json]` - Emit compact `[Lstart-Lend]` maps for Python, Rust, TS/JS, Go, C/C++, C#, Java, Kotlin, Shell/PowerShell, SQL, JSON, JSONL, YAML, TOML, Markdown, unified diffs, and logs.
 - `python bin/atg.py run [--head N] [--tail N] [--timeout S] [--no-ansi-strip] -- <cmd...>` - Execute noisy build/test commands with streaming low-RAM capture, ANSI-safe spam collapsing, middle-error preservation, spill logs, and exact exit-code propagation.
-- `python bin/atg.py compact [--dry-run] [--status [--json]] [--timeout 300] [--cooldown-hours 24] [--prune-backups-days 7]` - Silent locked background compaction, per-conversation cooldowns, and backup telemetry via `agy conversations compact`.
+- `python bin/atg.py compact [--dry-run] [--status [--json]] [--timeout 300] [--cooldown-hours 24] [--prune-backups-days 7]` - Silent locked background compaction for Antigravity CLI threads (`antigravity-cli`) via `agy conversations compact` with per-conversation cooldowns and backup telemetry (GUI App chats use `/compact` on the UI tip).
 - `python bin/atg.py serena [--trust "<glob>"] [--dry-run] [--check]` - Configure or drift-check `~/.serena/serena_config.yml` for REPL-only mode.
 - `python bin/atg.py statusline [--compact]` - Live CLI statusline formatter (supports native nested JSON, flat shorthand keys, and optional `idle_seconds` cache TTL cues).
-- `python bin/atg.py version` - Print current semver (`v1.3.2`).
+- `python bin/atg.py version` - Print current semver (`v1.3.3`).
 
 ## Component Map
 
@@ -41,7 +41,8 @@ Prefer routing operations through the unified CLI:
 | `bin/idle_compact.py` | Silent locked background compactor with 24h per-conversation cooldowns + stale `conversations_precompact` backup pruner. |
 | `bin/statusline.py` | Live CLI statusline formatter (`ctx`, `cache%`, `/compact` nudges, cache TTL/cold cues, `quota%`). |
 | `bin/configure_serena.py` | Portable indentation-aware Serena MCP configurator (`repl_only_mode: true`, headless dashboard off). |
-| `bin/test_level2_suite.py` | Self-contained synthetic + live verification suite (72 checks, resolves scripts from `__file__`). |
+| `bin/test_level2_suite.py` | Self-contained synthetic + live verification suite (75 checks, resolves scripts from `__file__`). |
+| `CHANGELOG.md` / `SECURITY.md` | Full Keep-a-Changelog release history (`v1.0.0` -> `v1.3.3`) and local-only security policy. |
 | `.github/workflows/ci.yml` | Cross-platform GitHub Actions CI matrix (Ubuntu, macOS, Windows x Python 3.10/3.12). |
 | `config/hooks.json` | Portable hook registration for `PreInvocation` and `PreToolUse`. |
 | `GEMINI.md` | Compact global Antigravity system ruleset. |

@@ -40,6 +40,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import sys
 import time
 
@@ -213,8 +214,10 @@ def _resolve_transcript_candidates(transcript_path: str, conv_id: str = "") -> l
         for surf in SURFACE_DIRS:
             log_dir = os.path.join(GEMINI_ROOT, surf, "brain", conv_id, ".system_generated", "logs")
             if os.path.isdir(log_dir):
-                candidates.append(os.path.join(log_dir, "transcript_full.jsonl"))
-                candidates.append(os.path.join(log_dir, "transcript.jsonl"))
+                surf_cands = [
+                    os.path.join(log_dir, "transcript_full.jsonl"),
+                    os.path.join(log_dir, "transcript.jsonl"),
+                ]
                 for chunk_sub in ("transcript_full", "transcript"):
                     chunks = sorted(
                         glob.glob(os.path.join(log_dir, "chunks", chunk_sub, "*.jsonl")),
@@ -222,8 +225,17 @@ def _resolve_transcript_candidates(transcript_path: str, conv_id: str = "") -> l
                         reverse=True,
                     )
                     if chunks:
-                        candidates.append(chunks[0])
-                break
+                        surf_cands.append(chunks[0])
+                found_in_surface = False
+                for cp in surf_cands:
+                    try:
+                        if os.path.isfile(cp) and os.path.getsize(cp) > 0:
+                            candidates.append(cp)
+                            found_in_surface = True
+                    except OSError:
+                        continue
+                if found_in_surface:
+                    break
 
     seen: set[str] = set()
     existing: list[str] = []
@@ -741,7 +753,25 @@ def _is_safe_simple_command(cmd: str) -> bool:
     return not in_quote and prev_ch != "\\"
 
 
-def _maybe_wrap_noisy_command(cmd: str) -> str | None:
+def _command_executable_available(first_token: str, cwd: str | None = None) -> bool:
+    """Confirm the command binary actually resolves before wrapping in non-shell run_bounded.py.
+
+    Avoids rewriting missing binaries (e.g. `rg` when not installed) or shell aliases/functions
+    into `run_bounded.py -- <cmd>`, which runs with `shell=False` and would emit WinError 2.
+    """
+    if not first_token:
+        return False
+    has_sep = os.sep in first_token or (bool(os.altsep) and os.altsep in first_token)
+    if has_sep:
+        if os.path.isfile(first_token):
+            return True
+        if cwd and os.path.isfile(os.path.join(cwd, first_token)):
+            return True
+        return False
+    return shutil.which(first_token) is not None
+
+
+def _maybe_wrap_noisy_command(cmd: str, cwd: str | None = None) -> str | None:
     """Wrap simple, unchained noisy build/test/search commands in lossless run_bounded.py."""
     if not AUTO_WRAP_COMMANDS or not cmd or not os.path.isfile(RUN_BOUNDED_PATH):
         return None
@@ -751,6 +781,9 @@ def _maybe_wrap_noisy_command(cmd: str) -> str | None:
     if not _is_safe_simple_command(stripped):
         return None
     if not NOISY_CMD_RE.match(stripped):
+        return None
+    first_token = stripped.split(None, 1)[0]
+    if not _command_executable_available(first_token, cwd=cwd):
         return None
     exe = os.path.abspath(sys.executable) if sys.executable else ""
     if exe and " " not in exe:
@@ -862,7 +895,15 @@ def _handle_pre_tool_use(payload: dict) -> dict:
     if name == "run_command":
         cmd_key = "CommandLine" if "CommandLine" in args else ("command" if "command" in args else "")
         if cmd_key:
-            wrapped = _maybe_wrap_noisy_command(str(args.get(cmd_key) or ""))
+            cmd_cwd = str(
+                args.get("Cwd")
+                or args.get("cwd")
+                or payload.get("cwd")
+                or payload.get("workspaceRoot")
+                or payload.get("workspace_root")
+                or ""
+            ).strip() or None
+            wrapped = _maybe_wrap_noisy_command(str(args.get(cmd_key) or ""), cwd=cmd_cwd)
             if wrapped:
                 _record_stats({"commands_bounded": 1})
                 return {

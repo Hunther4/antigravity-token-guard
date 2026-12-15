@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 
-ATG_VERSION = "1.3.2"
+ATG_VERSION = "1.3.3"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -99,7 +99,13 @@ def _cmd_doctor(argv: list[str]) -> int:
 
     serena_names = ("serena.exe", "serena") if os.name == "nt" else ("serena", "serena.exe")
     serena_path = next(
-        (os.path.expanduser(f"~/.local/bin/{n}") for n in serena_names if os.path.isfile(os.path.expanduser(f"~/.local/bin/{n}"))),
+        (
+            cand
+            for base in (os.path.expanduser("~/.local/bin"), os.path.join(g_root, "bin"))
+            for n in serena_names
+            for cand in (os.path.join(base, n),)
+            if os.path.isfile(cand)
+        ),
         None,
     ) or next((shutil.which(n) for n in serena_names if shutil.which(n)), None)
     checks.append(("Serena LSP MCP binary", bool(serena_path), "detected" if serena_path else "not installed (optional)"))

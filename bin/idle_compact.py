@@ -272,7 +272,13 @@ def _run_agy(cmd: list[str], timeout_s: int) -> subprocess.CompletedProcess:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Silent background Antigravity conversation compactor")
+    parser = argparse.ArgumentParser(
+        description=(
+            "Silent background Antigravity CLI conversation compactor "
+            "(compacts antigravity-cli threads via `agy conversations compact`; "
+            "GUI App chats use `/compact` when the UI tip fires)"
+        )
+    )
     parser.add_argument("--dry-run", action="store_true", help="Preview conversations eligible for compaction")
     parser.add_argument("--status", action="store_true", help="Show backup footprint, cooldowns, and recent log without running")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output (with --status)")
