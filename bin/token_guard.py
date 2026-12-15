@@ -39,6 +39,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -709,7 +710,13 @@ def _maybe_wrap_noisy_command(cmd: str) -> str | None:
         return None
     if not NOISY_CMD_RE.match(stripped):
         return None
-    py_exe = "python" if os.name == "nt" else "python3"
+    exe = os.path.abspath(sys.executable) if sys.executable else ""
+    if exe and " " not in exe:
+        py_exe = exe
+    elif exe and os.name != "nt":
+        py_exe = shlex.quote(exe)
+    else:
+        py_exe = "python" if os.name == "nt" else "python3"
     return f'{py_exe} "{RUN_BOUNDED_PATH}" -- {stripped}'
 
 

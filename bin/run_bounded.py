@@ -17,6 +17,8 @@ import argparse
 from collections import deque
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -149,6 +151,10 @@ def main() -> int:
             return 2
         cmd = rest
         use_shell = False
+        if os.name == "nt":
+            resolved = shutil.which(cmd[0])
+            if resolved:
+                cmd = [resolved, *cmd[1:]]
 
     max_chars = max(0, args.max_chars)
     summary_budget = max(args.max_chars, MIN_SUMMARY_BUDGET)
@@ -162,6 +168,7 @@ def main() -> int:
             shell=use_shell,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
+            start_new_session=(os.name != "nt"),
         )
     except OSError as exc:
         print(f"[run_bounded] Failed to execute command: {exc}", file=sys.stderr)
@@ -173,11 +180,32 @@ def main() -> int:
     def _on_timeout() -> None:
         timed_out.set()
         try:
-            proc.terminate()
-            try:
-                proc.wait(timeout=1.0)
-            except subprocess.TimeoutExpired:
-                proc.kill()
+            if os.name == "nt":
+                # Terminate the whole process tree so shell grandchildren don't keep stdout open.
+                try:
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=3,
+                    )
+                except Exception:
+                    pass
+                if proc.poll() is None:
+                    proc.kill()
+            else:
+                try:
+                    os.killpg(proc.pid, signal.SIGTERM)
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
         except OSError:
             pass
 
