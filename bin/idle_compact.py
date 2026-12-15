@@ -35,6 +35,23 @@ STATE_PATH = os.path.join(GEMINI_ROOT, "cache", "idle_compact_state.json")
 MAX_LOG_BYTES = 200_000
 
 UUID_LINE_RE = re.compile(r"^\s*([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\b")
+NOOP_COMPACT_RE = re.compile(r"(?i)(?:skipped:\s*nothing\s+to\s+reclaim|\bcompacted\s+0\s+conversation\(s\))")
+COMPACTED_ANY_RE = re.compile(r"(?i)\bcompacted\s+[1-9]\d*\s+conversation\(s\)")
+
+
+def _summarize_output(out: str) -> str:
+    """Keep both opening context and final verdict lines in compact single-line log entries."""
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    if not lines:
+        return "(no output)"
+    if len(lines) <= 4:
+        return " | ".join(lines)
+    return " | ".join([*lines[:2], "...", *lines[-2:]])
+
+
+def _is_noop_compaction(out: str) -> bool:
+    """Detect exit=0 runs where agy skipped compaction because nothing could be reclaimed."""
+    return bool(out) and bool(NOOP_COMPACT_RE.search(out)) and not bool(COMPACTED_ANY_RE.search(out))
 
 
 class _single_instance_lock:
@@ -352,7 +369,7 @@ def main() -> int:
 
         if not matched_ids:
             if probe.returncode != 0:
-                summary = " | ".join(line.strip() for line in probe_out.splitlines()[:4]) or "(no output)"
+                summary = _summarize_output(probe_out)
                 _append_log(f"probe exit={probe.returncode} {summary}")
             return probe.returncode
 
@@ -365,7 +382,8 @@ def main() -> int:
             try:
                 proc = _run_agy([agy_bin, "conversations", "compact", "--yes", cid], timeout_s=args.timeout)
                 out = proc.stdout.decode("utf-8", errors="replace").strip()
-                summary = " | ".join(line.strip() for line in out.splitlines()[:4]) or "(no output)"
+                summary = _summarize_output(out)
+                noop_skip = proc.returncode == 0 and _is_noop_compaction(out)
                 if proc.returncode != 0:
                     overall_rc = proc.returncode
                     if args.cooldown_hours > 0:
@@ -374,6 +392,13 @@ def main() -> int:
                             "reason": f"exit={proc.returncode}",
                         }
                         _save_cooldowns(cooldowns)
+                elif noop_skip and args.cooldown_hours > 0:
+                    cooldowns[cid] = {
+                        "until": time.time() + (args.cooldown_hours * 3600.0),
+                        "reason": "noop:nothing-to-reclaim",
+                    }
+                    _save_cooldowns(cooldowns)
+                    summary = f"{summary} (cooldown {args.cooldown_hours:.0f}h)"
                 if out or proc.returncode != 0:
                     _append_log(f"id={cid[:8]} exit={proc.returncode} {summary}")
             except subprocess.TimeoutExpired:

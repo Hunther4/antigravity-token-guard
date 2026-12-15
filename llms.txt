@@ -16,7 +16,7 @@
 - [CLI Statusline](bin/statusline.py): Live context, prompt-cache hit %, `/compact` nudge, optional `idle_seconds` cache TTL/cold cues, and quota HUD (nested + flat shorthand JSON, `--compact` mode).
 - [Serena Configurator](bin/configure_serena.py): Portable indentation-aware Serena LSP REPL-only configurator (`2` tools instead of `~25`) with `--check` drift detection.
 - [Cross-Platform Installer](install.py): Non-destructive installer & `--uninstall` cleaner for Windows (`install.ps1`), macOS, and Linux (`install.sh`) with absolute interpreter + hook paths, scheduled task cleanup, and timestamped `.bak.<ts>` backups.
-- [Test & Benchmark Suite](bin/test_level2_suite.py): Self-contained 68-check regression, 8-way concurrency stress, live Serena MCP probe, and transcript replay suite.
+- [Test & Benchmark Suite](bin/test_level2_suite.py): Self-contained 72-check regression, 8-way concurrency stress, live Serena MCP probe, and transcript replay suite.
 - [Cross-Platform CI](.github/workflows/ci.yml): GitHub Actions matrix testing isolated install, doctor, config, stats, full suite, and clean uninstall on Ubuntu, macOS, and Windows.
 
 ## Measured Results (Production Replay & Benchmarks)

@@ -187,7 +187,8 @@ def _uninstall(gemini_root: str) -> int:
         except Exception as exc:
             print(f"Warning: could not update {settings_p}: {exc}", file=sys.stderr)
 
-    if os.name == "nt":
+    default_root = os.path.abspath(os.path.join(os.path.expanduser("~"), ".gemini"))
+    if os.name == "nt" and os.path.normcase(os.path.abspath(gemini_root)) == os.path.normcase(default_root):
         try:
             proc = subprocess.run(
                 ["schtasks", "/Delete", "/TN", "AntigravityIdleCompact", "/F"],

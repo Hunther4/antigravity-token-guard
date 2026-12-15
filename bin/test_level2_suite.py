@@ -92,7 +92,11 @@ def run_hook(payload_obj, env_extra: dict | None = None) -> tuple[dict, float, i
     t0 = time.perf_counter()
     inp = payload_obj if isinstance(payload_obj, str) else json.dumps(payload_obj)
     cwd = CONFIG_DIR if os.path.isdir(CONFIG_DIR) else BIN_DIR
-    script = os.path.relpath(TOKEN_GUARD, cwd)
+    try:
+        script = os.path.relpath(TOKEN_GUARD, cwd)
+    except ValueError:
+        # Cross-drive Windows checkout (e.g. D:\repo vs C:\Users\...\.gemini\config)
+        script = TOKEN_GUARD
     env = os.environ.copy()
     if env_extra:
         env.update(env_extra)
@@ -469,6 +473,49 @@ def test_hooks_and_guards(tmp_dir: str) -> tuple[str, str, dict]:
             "run_bounded.py" in wrapped_cmd and "cargo test --workspace" in wrapped_cmd
             and uses_expected_py
             and "overwrite" not in r_cmd_piped and "overwrite" not in r_cmd_safe,
+        )
+
+        # v1.3.2: run_command auto-wraps quoted/Windows-path noisy commands & rejects shell injection / unsafe quotes
+        r_cmd_q1, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": r'rg -n "foo|bar" "D:\my project\src"'}},
+        })
+        r_cmd_q2, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'pytest -k "test_alpha or test_beta"'}},
+        })
+        r_cmd_bad1, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'rg -n "$(whoami)" src'}},
+        })
+        r_cmd_bad2, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": r'rg -n "foo" "D:\dir\"'}},
+        })
+        r_cmd_bad3, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'rg -n "" src'}},
+        })
+        r_cmd_bad4, _, _ = run_hook({
+            "hookEventName": "PreToolUse",
+            "conversationId": "__test_cmd_conv__",
+            "toolCall": {"name": "run_command", "args": {"CommandLine": 'rg -n "foo" > out.txt'}},
+        })
+        w_q1 = str((r_cmd_q1.get("overwrite") or {}).get("CommandLine") or "")
+        w_q2 = str((r_cmd_q2.get("overwrite") or {}).get("CommandLine") or "")
+        check(
+            "run_command auto-wraps quoted/backslash noisy cmds & rejects injection/trailing-slash/empty quotes",
+            "run_bounded.py" in w_q1 and r'rg -n "foo|bar" "D:\my project\src"' in w_q1
+            and "run_bounded.py" in w_q2 and 'pytest -k "test_alpha or test_beta"' in w_q2
+            and "overwrite" not in r_cmd_bad1
+            and "overwrite" not in r_cmd_bad2
+            and "overwrite" not in r_cmd_bad3
+            and "overwrite" not in r_cmd_bad4,
         )
 
         # v1.3.0: grep_search duplicate dedupe (denies 2nd identical search, allows retry)
@@ -948,6 +995,63 @@ def test_outline_bounded_statusline(tmp_dir: str, big_rs: str, big_json: str) ->
         except Exception:
             ic_ok = False
         check("idle_compact.py --status --json returns backup, cooldown & log telemetry", p_ic.returncode == 0 and ic_ok)
+
+        # v1.3.2: idle_compact.py puts exit=0 no-op ('skipped: nothing to reclaim') threads on cooldown & logs verdict
+        fake_home = os.path.join(tmp_dir, "fake_ic_home")
+        fake_bin = os.path.join(fake_home, "bin")
+        os.makedirs(fake_bin, exist_ok=True)
+        fake_cid = "22b71cfd-a30c-4b9a-95b0-9b65e4114623"
+        if os.name == "nt":
+            fake_agy = os.path.join(fake_bin, "agy.cmd")
+            with open(fake_agy, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "@echo off\r\n"
+                    "echo Matched 1 conversation(s) to compact (194.0 MB on disk):\r\n"
+                    "echo   ID                                    SIZE      MODIFIED    TITLE\r\n"
+                    f"echo   {fake_cid}  194.0 MB  2026-12-04  /plan test\r\n"
+                    "echo Originals are kept as backups until you delete them.\r\n"
+                    "if not \"%3\"==\"--yes\" exit /b 0\r\n"
+                    f"echo   {fake_cid}  skipped: nothing to reclaim\r\n"
+                    "echo Compacted 0 conversation(s).\r\n"
+                )
+        else:
+            fake_agy = os.path.join(fake_bin, "agy")
+            with open(fake_agy, "w", encoding="utf-8") as fh:
+                fh.write(
+                    "#!/bin/sh\n"
+                    "echo 'Matched 1 conversation(s) to compact (194.0 MB on disk):'\n"
+                    "echo '  ID                                    SIZE      MODIFIED    TITLE'\n"
+                    f"echo '  {fake_cid}  194.0 MB  2026-12-04  /plan test'\n"
+                    "echo 'Originals are kept as backups until you delete them.'\n"
+                    "if [ \"$3\" = \"--yes\" ]; then\n"
+                    f"  echo '  {fake_cid}  skipped: nothing to reclaim'\n"
+                    "  echo 'Compacted 0 conversation(s).'\n"
+                    "fi\n"
+                )
+            os.chmod(fake_agy, 0o755)
+        ic_env = dict(os.environ)
+        ic_env["GEMINI_HOME"] = fake_home
+        p_ic1 = subprocess.run([sys.executable, ic_py], env=ic_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p_ic2 = subprocess.run([sys.executable, ic_py], env=ic_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        p_ic_st = subprocess.run([sys.executable, ic_py, "--status", "--json"], env=ic_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        ic_noop_ok = False
+        try:
+            ic_st_obj = json.loads(p_ic_st.stdout.decode("utf-8", errors="replace"))
+            logs_joined = "\n".join(ic_st_obj.get("recent_logs") or [])
+            ic_noop_ok = (
+                p_ic1.returncode == 0
+                and p_ic2.returncode == 0
+                and ic_st_obj.get("cooldown_conversations") == 1
+                and fake_cid in (ic_st_obj.get("cooldown_ids") or [])
+                and "nothing to reclaim" in logs_joined
+                and "SKIP: 1 matched conversation(s) in cooldown" in logs_joined
+            )
+        except Exception:
+            ic_noop_ok = False
+        check(
+            "idle_compact.py cools down exit=0 no-op ('nothing to reclaim') & logs final verdict",
+            ic_noop_ok,
+        )
 
     # configure_serena.py --check drift detection & tuning idempotency
     cs_py = os.path.join(BIN_DIR, "configure_serena.py")

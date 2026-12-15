@@ -135,8 +135,14 @@ PREFIX_BASENAMES = frozenset({
     ".mcp.json",
 })
 
-# Simple, unchained shell-safe command matcher (no pipes, redirects, quotes, subshells, or newlines)
-SAFE_SIMPLE_CMD_RE = re.compile(r"^[A-Za-z0-9_./:@=+-]+(?:\s+[A-Za-z0-9_./:@=+-]+)*$")
+# Simple, unchained shell-safe command character allowlists (supports balanced double-quoted args
+# and Windows paths while strictly rejecting pipes, redirects, subshells, env expansions, or newlines).
+_UNQUOTED_SAFE_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:@=+,-"
+)
+_QUOTED_SAFE_CHARS = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./:@=+,-*?|[ ](){}\\"
+)
 NOISY_CMD_RE = re.compile(
     r"^(?:"
     r"cargo\s+(?:check|test|build|clippy|nextest|bench)\b"
@@ -699,6 +705,42 @@ def _is_global_prefix_config(path: str) -> bool:
     return False
 
 
+def _is_safe_simple_command(cmd: str) -> bool:
+    """Validate an unchained single command with optional balanced double-quoted arguments."""
+    if not cmd or "\n" in cmd or "\r" in cmd or "\x00" in cmd:
+        return False
+    in_quote = False
+    quoted_len = 0
+    prev_ch = ""
+    for ch in cmd:
+        if in_quote:
+            if ch == '"':
+                # Reject empty "" (PowerShell 5.1 strips it) and trailing \" (escapes closing quote in Windows argv).
+                if quoted_len == 0 or prev_ch == "\\":
+                    return False
+                in_quote = False
+                quoted_len = 0
+            elif ch in _QUOTED_SAFE_CHARS:
+                quoted_len += 1
+            else:
+                return False
+        else:
+            if ch == '"':
+                if prev_ch == "\\":
+                    return False
+                in_quote = True
+                quoted_len = 0
+            elif ch in (" ", "\t"):
+                if prev_ch == "\\":
+                    return False
+            elif ch in _UNQUOTED_SAFE_CHARS or (ch == "\\" and os.name == "nt"):
+                pass
+            else:
+                return False
+        prev_ch = ch
+    return not in_quote and prev_ch != "\\"
+
+
 def _maybe_wrap_noisy_command(cmd: str) -> str | None:
     """Wrap simple, unchained noisy build/test/search commands in lossless run_bounded.py."""
     if not AUTO_WRAP_COMMANDS or not cmd or not os.path.isfile(RUN_BOUNDED_PATH):
@@ -706,7 +748,7 @@ def _maybe_wrap_noisy_command(cmd: str) -> str | None:
     stripped = cmd.strip()
     if not stripped or "run_bounded.py" in stripped or "outline.py" in stripped:
         return None
-    if not SAFE_SIMPLE_CMD_RE.match(stripped):
+    if not _is_safe_simple_command(stripped):
         return None
     if not NOISY_CMD_RE.match(stripped):
         return None
