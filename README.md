@@ -4,8 +4,8 @@
 
 <p align="center">
   <a href="https://github.com/zackruce/antigravity-token-guard/releases/latest"><img src="https://img.shields.io/badge/Release-v1.3.2-22c55e?style=for-the-badge&logo=github&logoColor=white" alt="Release v1.3.2"></a>
-  <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Total_Tokens-4.15x_Less_(-75.9%25)-0ea5e9?style=for-the-badge" alt="4.15x Total Token Reduction"></a>
-  <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Uncached_Burn-3.75x_Less_(-73.4%25)-6366f1?style=for-the-badge" alt="3.75x Uncached Burn Reduction"></a>
+  <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Total_Tokens-4.15x_Less_(--75.9%25)-0ea5e9?style=for-the-badge" alt="4.15x Total Token Reduction"></a>
+  <a href="#benchmarks-real-measured-data"><img src="https://img.shields.io/badge/Uncached_Burn-3.75x_Less_(--73.4%25)-6366f1?style=for-the-badge" alt="3.75x Uncached Burn Reduction"></a>
   <a href="#zero-quality-loss--zero-issues-guarantee"><img src="https://img.shields.io/badge/Quality_Loss-0%25_(Full--Res_Vision)-10b981?style=for-the-badge" alt="Zero Quality Loss"></a>
   <a href="#verification--test-suite"><img src="https://img.shields.io/badge/Test_Suite-72%2F72_Passed_(0_Issues)-22c55e?style=for-the-badge" alt="72/72 Tests Passed"></a>
   <a href="AGENTS.md"><img src="https://img.shields.io/badge/AI_Ready-AGENTS.md_%7C_llms.txt-a855f7?style=for-the-badge" alt="AI Ready"></a>
